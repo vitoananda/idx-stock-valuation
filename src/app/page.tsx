@@ -1,16 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import Image from 'next/image';
 import { StockPriceChart } from '@/components/StockPriceChart';
-import { Search, Info, ArrowUpRight, ArrowDownRight, RefreshCw, AlertCircle, CheckCircle2, AlertTriangle, Coins, Calendar, Calculator, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Wallet, BookOpen, Target, Layers, X, Compass, DollarSign, ShieldAlert, Award, TrendingUp, Filter, Activity, Sparkles, TrendingDown, Flame, Zap, Loader2, Star } from 'lucide-react';
+import { QuarterlyReport } from '@/components/QuarterlyReport';
+import { Search, Info, ArrowUpRight, ArrowDownRight, RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Layers, Compass, ShieldAlert, Award, Filter, Sparkles, Flame, Zap, Loader2 } from 'lucide-react';
 
-interface MetricBand {
-  current: number | null;
-  minus1SD: number;
-  mean: number;
-  plus1SD: number;
-  fairPrice: number | null;
-}
+import type { Valuation } from '@/lib/valuation';
 
 interface DividendPayment {
   date: string;
@@ -23,6 +19,8 @@ interface DividendPayment {
 interface DividendData {
   yieldPercent: number | null;
   annualRate: number | null;
+  payoutsPerYear?: number | null;
+  payoutFrequencyText?: string | null;
   history: DividendPayment[];
 }
 
@@ -48,7 +46,7 @@ interface DailyPickItem {
   per: number | null;
   pbv: number | null;
   dividendYield: number | null;
-  marginOfSafety: number;
+  marginOfSafety: number | null;
   distanceFrom52wLow: number;
   rsi?: number | null;
   volSpike?: number | null;
@@ -89,7 +87,7 @@ interface TechnicalIndicators {
   activeTags?: { label: string; badge: string; tooltip: string }[];
 }
 
-interface StockData {
+type StockData = Valuation & {
   ticker: string;
   fullTicker: string;
   name: string;
@@ -107,8 +105,6 @@ interface StockData {
   health?: FinancialHealth;
   technicals?: TechnicalIndicators;
   chartHistory?: { date: string; close: number; volume: number }[];
-  per: MetricBand;
-  pbv: MetricBand;
 }
 
 interface ScreenerStock {
@@ -121,8 +117,10 @@ interface ScreenerStock {
   per: number | null;
   pbv: number | null;
   dividendYield: number | null;
-  marginOfSafety: number;
-  status: 'undervalued' | 'fair' | 'expensive';
+  payoutsPerYear?: number | null;
+  payoutFrequencyText?: string | null;
+  marginOfSafety: number | null;
+  status: 'undervalued' | 'fair' | 'expensive' | 'unavailable';
   rsi?: number | null;
   ma5?: number | null;
   ma10?: number | null;
@@ -132,6 +130,7 @@ interface ScreenerStock {
   volSpike?: number | null;
   trend?: 'uptrend' | 'downtrend' | 'sideways';
   swingPotential?: number;
+  riskPercent?: number;
   swingSignal?: string;
   swingSignalBadge?: string;
   signalTags?: { label: string; badge: string; tooltip: string }[];
@@ -150,17 +149,33 @@ const parseThousand = (str: string): number => {
   const val = Number(clean);
   return isNaN(val) ? 0 : val;
 };
+function figure(value: number | null | undefined, suffix = '') {
+  return value == null ? '–' : value.toLocaleString('id-ID', { maximumFractionDigits: 2 }) + suffix;
+}
+
+function Indicator({ label, value, children }: {
+  label: string;
+  value: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="indicator">
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
 
 export default function Home() {
   const [tickerInput, setTickerInput] = useState('BBRI');
+  const [missingLogo, setMissingLogo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [stock, setStock] = useState<StockData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showFormulaDetails, setShowFormulaDetails] = useState(false);
-
-  // Tab Sidebar Kanan: 'plan' (Rencana Beli) | 'ranking' (Rank Saham Diskon) | 'daily' (Pilihan Menarik Hari Ini)
-  const [rightPanelTab, setRightPanelTab] = useState<'plan' | 'ranking' | 'daily'>('plan');
-
+  const [expanded, setExpanded] = useState<'score' | 'formula' | null>(null);
+  const [marketView, setMarketView] = useState<'ranking' | 'daily'>('ranking');
   // State Watchlist Harian (Pilihan Saham Menarik Hari Ini)
   const [dailyPicks, setDailyPicks] = useState<DailyPickItem[]>([]);
   const [dailyLoading, setDailyLoading] = useState<boolean>(false);
@@ -193,8 +208,6 @@ export default function Home() {
     }
   };
 
-  // Modal Popups State untuk alat bantu opsional:
-  const [activeModal, setActiveModal] = useState<'dividend' | null>(null);
 
   // State Tab Kalkulator Average Down:
   const [avgDownTab, setAvgDownTab] = useState<'target' | 'simulate'>('target');
@@ -220,7 +233,9 @@ export default function Home() {
   const [screenerMinCapInput, setScreenerMinCapInput] = useState<string>('1'); // Dalam Triliun (default 1T)
   const [activeMinCapDisplay, setActiveMinCapDisplay] = useState<string>('Rp 1 Triliun');
   const [priceFilter, setPriceFilter] = useState<'all' | 'under100' | '100to1000' | 'above1000'>('all');
+  const [screenerSort, setScreenerSort] = useState<string>('default');
   const [screenerPage, setScreenerPage] = useState<number>(1);
+  const [dailySort, setDailySort] = useState<string>('default');
   const [dailyPage, setDailyPage] = useState<number>(1);
   const ITEMS_PER_PAGE = 8;
 
@@ -238,6 +253,7 @@ export default function Home() {
       }
 
       setStock(data);
+      setExpanded(null);
       // Reset semua field rencana ketika ganti saham
       setHasPosition(false);
       setBudgetInput('10.000.000');
@@ -245,28 +261,15 @@ export default function Home() {
       setCurrentLotsInput('50');
       setSimBuyLotsInput('25');
 
-      // Tentukan default strategyMode sesuai status harga wajar saham:
-      // Jika harga wajar (fair), otomatis default ke DCA. Jika diskon (cheap), default ke Piramida.
-      let fair = null;
-      if (data.per?.fairPrice && data.pbv?.fairPrice) {
-        fair = (data.per.fairPrice + data.pbv.fairPrice) / 2;
-      } else {
-        fair = data.per?.fairPrice || data.pbv?.fairPrice;
-      }
-      const mos = fair && fair > 0 && data.price ? ((fair - data.price) / fair) * 100 : 0;
-      if (mos > 15) {
-        setStrategyMode('pyramid'); // Diskon jumbo: Piramida agresif di bawah
-      } else {
-        setStrategyMode('dca'); // Harga wajar atau premium: Cicil DCA berkala
-      }
+      setStrategyMode(data.status === 'undervalued' ? 'pyramid' : 'dca');
 
       if (data.price) {
         // Otomatis set perkiraan avg nyangkut dan target avg sesuai harga saham baru
         setCurrentAvgPriceInput(formatThousand(Math.round(data.price * 1.15)));
         setTargetAvgPriceInput(formatThousand(Math.round(data.price * 1.05)));
       }
-    } catch (err: any) {
-      setError(err.message || 'Terjadi kesalahan sistem');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat data saham');
       setStock(null);
     } finally {
       setLoading(false);
@@ -296,23 +299,25 @@ export default function Home() {
     }
   };
 
-  useEffect(() => {
+  const loadInitialData = React.useEffectEvent(() => {
     fetchStock('BBRI');
     fetchScreener(undefined, tradeMode);
     fetchDailyWatchlist(tradeMode);
+  });
+
+  useEffect(() => {
+    const task = requestAnimationFrame(loadInitialData);
+    return () => cancelAnimationFrame(task);
   }, []);
 
   // Sinkronisasi otomatis saat mode global (Invest vs Swing) berubah
   const handleTradeModeChange = (newMode: 'invest' | 'swing') => {
     setTradeMode(newMode);
+    setMarketView(newMode === 'invest' ? 'ranking' : 'daily');
+    setScreenerSort('default');
     setScreenerPage(1);
+    setDailySort('default');
     setDailyPage(1);
-    // Jika mode berubah, sesuaikan tab agar tidak berada di tab yang tidak sesuai mode:
-    if (newMode === 'swing' && rightPanelTab === 'ranking') {
-      setRightPanelTab('daily');
-    } else if (newMode === 'invest' && rightPanelTab === 'daily') {
-      setRightPanelTab('ranking');
-    }
     fetchScreener(undefined, newMode);
     fetchDailyWatchlist(newMode);
   };
@@ -331,7 +336,7 @@ export default function Home() {
     try {
       const d = new Date(dateStr);
       return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-    } catch (e) {
+    } catch {
       return dateStr;
     }
   };
@@ -340,53 +345,25 @@ export default function Home() {
   const getValuationEvaluation = () => {
     if (!stock) return null;
 
-    let fairPrice: number | null = null;
-    if (stock.per.fairPrice && stock.pbv.fairPrice) {
-      fairPrice = (stock.per.fairPrice + stock.pbv.fairPrice) / 2;
-    } else {
-      fairPrice = stock.per.fairPrice || stock.pbv.fairPrice;
-    }
-
-    const marginOfSafety =
-      fairPrice && fairPrice > 0
-        ? ((fairPrice - stock.price) / fairPrice) * 100
-        : null;
-
-    if (marginOfSafety !== null && marginOfSafety < -15) {
-      return {
-        level: 'expensive',
-        title: 'Cenderung Mahal (Di Atas Harga Wajar)',
-        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
-        cardBorder: 'border-rose-200 bg-rose-50/20',
-        fairPrice,
-        marginOfSafety,
-        explanation: `Harga pasar saat ini (${formatRupiah(stock.price)}) sudah ${Math.abs(marginOfSafety).toFixed(1)}% LEBIH TINGGI daripada estimasi harga wajar historisnya (${formatRupiah(fairPrice)}). Valuasi tergolong mahal / priced-in.`,
-        actionHint: '⚠️ Kurang ideal untuk entry baru bagi investor nilai. Jika sudah punya, pertimbangkan cicil profit (take profit).'
-      };
-    } else if (marginOfSafety !== null && marginOfSafety > 15) {
-      return {
-        level: 'cheap',
-        title: 'Undervalued (Diskon / Murah)',
-        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-        cardBorder: 'border-emerald-200 bg-emerald-50/20',
-        fairPrice,
-        marginOfSafety,
-        explanation: `Harga pasar saat ini (${formatRupiah(stock.price)}) berada di DISKON ${marginOfSafety.toFixed(1)}% di bawah harga wajarnya (${formatRupiah(fairPrice)}). Memiliki bantalan risiko (Margin of Safety) yang bagus.`,
-        actionHint: '✅ Area beli yang menarik untuk investasi jangka menengah-panjang secara bertahap.'
-      };
-    } else {
-      const isSlightlyAbove = marginOfSafety !== null && marginOfSafety < 0;
-      return {
-        level: 'fair',
-        title: isSlightlyAbove ? 'Harga Wajar (Sedikit Premium)' : 'Harga Wajar (Fair Value)',
-        badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
-        cardBorder: 'border-amber-200 bg-amber-50/20',
-        fairPrice,
-        marginOfSafety,
-        explanation: `Harga saat ini (${formatRupiah(stock.price)}) berada dekat dengan estimasi harga rata-rata historisnya (${formatRupiah(fairPrice)}). Tidak sedang diskon besar, tapi juga belum bubble.`,
-        actionHint: 'ℹ️ Layak dipantau atau cicil kecil (DCA) jika fundamental perusahaan masih bertumbuh stabil.'
-      };
-    }
+    const { fairPrice, marginOfSafety, status } = stock;
+    const base = { fairPrice, marginOfSafety };
+    if (marginOfSafety === null || fairPrice === null) return {
+      ...base, level: 'unavailable', title: 'Valuasi tidak tersedia',
+      badgeClass: 'bg-inset text-plain', cardBorder: 'border-line',
+      explanation: 'Model memerlukan laba per saham positif dan batas beli minimal Rp1.',
+      actionHint: 'Periksa laporan kuartalan untuk menilai perubahan laba.',
+    };
+    const cheap = status === 'undervalued';
+    const expensive = status === 'expensive';
+    return {
+      ...base,
+      level: cheap ? 'cheap' : expensive ? 'expensive' : 'fair',
+      title: cheap ? 'Diskon minimal 15%' : expensive ? 'Premi minimal 15%' : 'Dekat nilai wajar',
+      badgeClass: cheap ? 'bg-positive-soft text-positive' : expensive ? 'bg-negative-soft text-negative' : 'bg-warning-soft text-warning',
+      cardBorder: cheap ? 'border-positive-line' : expensive ? 'border-negative-line' : 'border-warning-line',
+      explanation: `Harga pasar ${figure(Math.abs(marginOfSafety))}% ${marginOfSafety < 0 ? 'di atas' : 'di bawah'} estimasi nilai wajar.`,
+      actionHint: 'Estimasi memakai laba 12 bulan terakhir. Laba musiman atau keuntungan sekali waktu dapat mengubah hasil secara signifikan.',
+    };
   };
 
   const evalResult = getValuationEvaluation();
@@ -441,14 +418,14 @@ export default function Home() {
     if (Target <= P1) {
       return {
         possible: false,
-        message: `Target avg (${formatRupiah(Target)}) tidak boleh lebih rendah atau sama dengan harga beli saat ini (${formatRupiah(P1)}). Anda tidak bisa menurunkan rata-rata di bawah harga pasar beli saat ini.`
+        message: `Target rata-rata (${formatRupiah(Target)}) tidak boleh lebih rendah atau sama dengan harga beli saat ini (${formatRupiah(P1)}). Anda tidak bisa menurunkan rata-rata di bawah harga pasar beli saat ini.`
       };
     }
 
     if (Target >= P0) {
       return {
         possible: false,
-        message: `Target avg (${formatRupiah(Target)}) harus lebih rendah dari avg Anda saat ini (${formatRupiah(P0)}).`
+        message: `Target rata-rata (${formatRupiah(Target)}) harus lebih rendah dari harga rata-rata Anda saat ini (${formatRupiah(P0)}).`
       };
     }
 
@@ -500,27 +477,21 @@ export default function Home() {
     const budget = parseThousand(budgetInput);
     if (budget <= 0) return null;
 
-    const P0 = stock.price;
-    const mos = evalResult.marginOfSafety ?? 0;
+    if (tradeMode !== 'swing' && !stock.buyLimit) return null;
+    const P0 = tradeMode === 'swing' ? stock.price : Math.min(stock.price, stock.buyLimit ?? stock.price);
     const valuationLevel = evalResult.level;
-
-    let rationale = '';
-    if (valuationLevel === 'cheap') {
-      rationale = `Saham ${stock.ticker} sedang diskon (MoS +${mos.toFixed(1)}%). Rekomendasi: Cicil Piramida 3 Tahap (40% beli sekarang, 30% antre di dip ringan, 30% simpan jika ada koreksi).`;
-    } else if (valuationLevel === 'expensive') {
-      rationale = `Saham ${stock.ticker} sedang kemahalan (MoS ${mos.toFixed(1)}%). DILARANG ALL IN! Jangan FOMO. Sangat disarankan wait and see atau hanya cicil sangat kecil (10%-20%).`;
-    } else {
-      rationale = `Saham ${stock.ticker} berada di harga wajar. Rekomendasi: Cicil Rutin Berkala / DCA (bagi modal menjadi 3 bagian sama rata) untuk memperkecil risiko fluktuasi.`;
-    }
+    const rationale = P0 < stock.price
+      ? `Simulasi memakai batas beli ${formatRupiah(P0)}. Harga pasar saat ini masih di atas batas tersebut.`
+      : `Simulasi memakai harga pasar ${formatRupiah(P0)} per saham.`;
 
     // Piramida (40% - 30% - 30%)
     const p1Price = P0;
     const p2Price = Math.round(P0 * 0.96); // dip -4%
     const p3Price = Math.round(P0 * 0.92); // dip -8%
 
-    const p1Lots = Math.max(1, Math.floor((budget * 0.4) / (p1Price * 100)));
-    const p2Lots = Math.max(1, Math.floor((budget * 0.3) / (p2Price * 100)));
-    const p3Lots = Math.max(1, Math.floor((budget * 0.3) / (p3Price * 100)));
+    const p1Lots = Math.max(0, Math.floor((budget * 0.4) / (p1Price * 100)));
+    const p2Lots = Math.max(0, Math.floor((budget * 0.3) / (p2Price * 100)));
+    const p3Lots = Math.max(0, Math.floor((budget * 0.3) / (p3Price * 100)));
 
     const p1Cost = p1Lots * p1Price * 100;
     const p2Cost = p2Lots * p2Price * 100;
@@ -528,10 +499,10 @@ export default function Home() {
     const pyramidTotalCost = p1Cost + p2Cost + p3Cost;
     const pyramidRemainingCash = Math.max(0, budget - pyramidTotalCost);
     const pyramidTotalLots = p1Lots + p2Lots + p3Lots;
-    const pyramidBlendedAvg = Math.round(pyramidTotalCost / (pyramidTotalLots * 100));
+    const pyramidBlendedAvg = pyramidTotalLots ? Math.round(pyramidTotalCost / (pyramidTotalLots * 100)) : 0;
 
     // DCA 3 Periode Sama Rata
-    const dcaLotsPerStage = Math.max(1, Math.floor((budget / 3) / (P0 * 100)));
+    const dcaLotsPerStage = Math.max(0, Math.floor((budget / 3) / (P0 * 100)));
     const dcaTotalLots = dcaLotsPerStage * 3;
     const dcaTotalCost = dcaTotalLots * P0 * 100;
     const dcaRemainingCash = Math.max(0, budget - dcaTotalCost);
@@ -568,24 +539,10 @@ export default function Home() {
         remainingCash: lumpSumRemaining,
         isRisky: valuationLevel !== 'cheap',
       },
-      // FITUR 2: TARGET PROFIT (TAKE PROFIT PLAN)
+      entryPrice: P0,
       takeProfit: {
-        tp1: {
-          targetPrice: evalResult.fairPrice ? Math.round(evalResult.fairPrice) : Math.round(P0 * 1.15),
-          gainPercent: evalResult.fairPrice && evalResult.fairPrice > P0
-            ? Math.round(((evalResult.fairPrice - P0) / P0) * 1000) / 10
-            : 15,
-          label: 'Harga Wajar (Konservatif)',
-          action: 'Jual 50% muatan saat harga kembali ke rata-rata historis',
-        },
-        tp2: {
-          targetPrice: stock.per.plus1SD && stock.eps
-            ? Math.round((stock.eps * stock.per.plus1SD + (stock.bvps && stock.pbv.plus1SD ? stock.bvps * stock.pbv.plus1SD : stock.eps * stock.per.plus1SD)) / 2)
-            : Math.round(P0 * 1.35),
-          gainPercent: Math.round((((stock.per.plus1SD && stock.eps ? (stock.eps * stock.per.plus1SD) : P0 * 1.35) - P0) / P0) * 1000) / 10,
-          label: 'Puncak Valuasi / +1 SD (Optimis)',
-          action: 'Trailing stop / lepas sisa 50% saat euforia pasar',
-        },
+        tp1: { targetPrice: Math.round(stock.fairPrice ?? 0) },
+        tp2: { targetPrice: Math.round(stock.high ?? 0) },
       },
       // TARGET PROFIT & STOP LOSS KHUSUS SWING TRADE (JANGKA PENDEK)
       swingTrade: {
@@ -631,7 +588,6 @@ export default function Home() {
       stopLoss: {
         slPrice: Math.round(P0 * 0.92), // -8% batas risiko standar investing
         lossPercent: -8.0,
-        slDeepPrice: stock.per.minus1SD && stock.eps ? Math.round(stock.eps * stock.per.minus1SD) : Math.round(P0 * 0.88),
         action: 'Cut loss jika breakdown di bawah support / terjadi pemburukan fundamental drastis',
       }
     };
@@ -742,16 +698,18 @@ export default function Home() {
     } else {
       // MODE INVESTASI FUNDAMENTAL (Maksimal 100 Poin Murni Blak-blakan)
       // 1. Margin of Safety / Diskon Harga Wajar (Bobot Maks: 30 poin)
-      const mos = evalResult?.marginOfSafety ?? 0;
-      if (mos >= 30) {
+      const mos = evalResult?.marginOfSafety;
+      if (mos == null) {
+        breakdown.push({ category: 'Diskon Valuasi (MoS)', item: 'Tidak tersedia', points: 0, note: 'Nilai wajar tidak tersedia' });
+      } else if (mos >= 30) {
         score += 30;
-        breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Diskon Jumbo (+${mos.toFixed(1)}%)`, points: 30, note: 'Harga jauh di bawah rata-rata wajar 5 tahun' });
+        breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Diskon (+${mos.toFixed(1)}%)`, points: 30, note: 'Harga jauh di bawah estimasi nilai wajar' });
       } else if (mos >= 15) {
         score += 22;
         breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Diskon Bagus (+${mos.toFixed(1)}%)`, points: 22, note: 'Memiliki bantalan risiko diskon yang menarik' });
       } else if (mos >= 0) {
         score += 12;
-        breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Harga Wajar (+${mos.toFixed(1)}%)`, points: 12, note: 'Valuasi sejalan dengan historis normal' });
+        breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Harga Wajar (+${mos.toFixed(1)}%)`, points: 12, note: 'Harga mendekati estimasi nilai wajar' });
       } else if (mos < -25) {
         score -= 20;
         breakdown.push({ category: 'Diskon Valuasi (MoS)', item: `Sangat Overvalued (${mos.toFixed(1)}%)`, points: -20, note: 'Harga terlalu tinggi di atas batas wajar' });
@@ -791,7 +749,7 @@ export default function Home() {
       const y = stock.dividend.yieldPercent ?? 0;
       if (y >= 7.0) {
         score += 20;
-        breakdown.push({ category: 'Dividen Kas', item: `Yield Sangat Tinggi (${y.toFixed(1)}%)`, points: 20, note: 'Imbal hasil kas luar biasa, melampaui obligasi/deposito' });
+        breakdown.push({ category: 'Dividen Kas', item: `Yield Sangat Tinggi (${y.toFixed(1)}%)`, points: 20, note: 'Berdasarkan dividen tahunan dan harga pasar' });
       } else if (y >= 4.5) {
         score += 15;
         breakdown.push({ category: 'Dividen Kas', item: `Yield Menarik (${y.toFixed(1)}%)`, points: 15, note: 'Arus kas dividen tahunan sehat dan kompetitif' });
@@ -822,7 +780,7 @@ export default function Home() {
       const der = stock.health?.der ?? 0;
       if (stock.health?.isBank) {
         score += 12;
-        breakdown.push({ category: 'Stabilitas Utang (DER)', item: 'Sektor Perbankan (Aman)', points: 12, note: 'Leverage dana pihak ketiga mengikuti regulasi OJK' });
+        breakdown.push({ category: 'Stabilitas Utang (DER)', item: 'Perbankan', points: 12, note: 'DER bank dinilai terpisah dari sektor lain' });
       } else if (der !== null && der <= 0.6) {
         score += 15;
         breakdown.push({ category: 'Stabilitas Utang (DER)', item: `Utang Sangat Rendah (${der}x)`, points: 15, note: 'Neraca sangat sehat dan aman dari risiko suku bunga' });
@@ -838,161 +796,67 @@ export default function Home() {
       }
     }
 
-    // Skor murni di-clamp pada batas realistis 0 s/d 100
-    const rawTotalScore = score;
-    score = Math.max(0, Math.min(100, score));
-
-    // Konversi ke 5 skala bintang secara objektif (skala 20 poin per bintang)
-    let stars = 1.0;
-    let label = 'Kurang Layak / Risiko Tinggi';
-    let badgeColor = 'bg-rose-50 text-rose-800 border-rose-200';
-    let starColor = 'text-amber-400 fill-amber-400';
-
-    if (score >= 80) {
-      stars = 5.0;
-      label = tradeMode === 'swing' ? 'Strong Buy (Sinyal Super Kuat)' : 'Sangat Layak Beli (Diskon Jumbo)';
-      badgeColor = 'bg-emerald-50 text-emerald-800 border-emerald-300 ring-1 ring-emerald-200';
-    } else if (score >= 65) {
-      stars = 4.0;
-      label = tradeMode === 'swing' ? 'Buy on Breakout / Rebound' : 'Layak Koleksi (Kualitas Bagus)';
-      badgeColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    } else if (score >= 45) {
-      stars = 3.0;
-      label = tradeMode === 'swing' ? 'Wait & See (Tunggu Konfirmasi)' : 'Wajar (Cicil DCA Santai)';
-      badgeColor = 'bg-amber-50 text-amber-800 border-amber-200';
-    } else if (score >= 25) {
-      stars = 2.0;
-      label = tradeMode === 'swing' ? 'Kurang Ideal (Rawan Koreksi)' : 'Cenderung Mahal / Kurang Menarik';
-      badgeColor = 'bg-orange-50 text-orange-800 border-orange-200';
-    } else {
-      stars = 1.0;
-      label = tradeMode === 'swing' ? 'Hindari (Downtrend / Overbought)' : 'Kurang Layak (Overvalued / Berisiko)';
-      badgeColor = 'bg-rose-50 text-rose-800 border-rose-200';
-    }
-
-    return {
-      score,
-      rawTotalScore,
-      stars,
-      label,
-      badgeColor,
-      starColor,
-      breakdown,
-    };
+    return { score: Math.max(0, Math.min(100, score)), breakdown };
   };
 
   const overallRating = calculateOverallRating();
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 antialiased font-sans">
-      <div className="max-w-7xl mx-auto px-4 py-8 md:py-10 space-y-6">
-
-        {/* Top Navigation & Header */}
-        <header className="border-b border-slate-200 pb-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-700">
-                  IDX / BEI LIVE
-                </span>
-                {ihsg && (
-                  <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold shadow-2xs ${
-                    ihsg.status === 'bearish'
-                      ? 'bg-rose-50 border-rose-200 text-rose-800'
-                      : ihsg.status === 'bullish'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
-                  }`}>
-                    <span className={`w-2 h-2 rounded-full ${
-                      ihsg.status === 'bearish' ? 'bg-rose-500 animate-pulse' : ihsg.status === 'bullish' ? 'bg-emerald-500' : 'bg-amber-500'
-                    }`}></span>
-                    <span>IHSG {ihsg.price ? ihsg.price.toLocaleString('id-ID') : ''}</span>
-                    <span className="font-mono font-bold">
-                      ({ihsg.changePercent >= 0 ? '+' : ''}{ihsg.changePercent.toFixed(2)}%)
-                    </span>
-                    <span className="text-[11px] opacity-80 hidden sm:inline">• {ihsg.label}</span>
-                  </div>
-                )}
-                <span className="text-xs text-slate-500 font-medium hidden md:inline">
-                  Valuasi Fundamental, Rencana Eksekusi & Screener
-                </span>
-              </div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-                Apakah Harga Saham Ini Murah atau Mahal?
-              </h1>
-            </div>
-
-            {/* GLOBAL MODE SWITCHER: INVESTASI (LONG TERM) VS SWING TRADE (FAST CUAN) */}
-            <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto shadow-xs">
-              <button
-                type="button"
-                onClick={() => handleTradeModeChange('invest')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                  tradeMode === 'invest'
-                    ? 'bg-white text-emerald-800 shadow-sm border border-emerald-200/60'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Mode Investasi Jangka Panjang (Valuasi Murah & Dividen)"
-              >
-                <span>🌿</span>
-                <span>Mode Investasi</span>
-                {tradeMode === 'invest' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleTradeModeChange('swing')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                  tradeMode === 'swing'
-                    ? 'bg-amber-400 text-slate-950 shadow-sm font-extrabold border border-amber-500/50'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Mode Swing Trade (Cari Cuan Cepat / Jangka Pendek)"
-              >
-                <Zap className="w-3.5 h-3.5 text-slate-950 fill-slate-950" />
-                <span>Mode Swing Trade</span>
-                {tradeMode === 'swing' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-slate-950"></span>
-                )}
-              </button>
-            </div>
+    <div className="dashboard">
+      <header className="market-head">
+        <div className="shell">
+          <div className="topline">
+            <a href="#search" className="brand" aria-label="IDX Valuation">
+              <svg width="33" height="32" viewBox="0 0 33 32" aria-hidden="true">
+                <path fill="#4A60FF" d="M0 29 8 12h7L7 29zm10 0L22 3h7L17 29z"/>
+                <path fill="white" d="m21 29 7-15 4 8-3 7z"/>
+              </svg>
+              IDX Valuation
+            </a>
+            <nav aria-label="Navigasi analisis">
+              {stock && <a href="#analysis">Ringkasan</a>}
+              {stock && <a href="#quarterly">Laporan kuartal</a>}
+              {stock && <a href="#dividends">Dividen</a>}
+              <a href="#tools">Rencana beli</a>
+              <a href="#market-list">Daftar saham</a>
+            </nav>
+            {ihsg && <div className="index-quote">IHSG {ihsg.price?.toLocaleString('id-ID')}
+              <span className={ihsg.changePercent < 0 ? 'text-negative' : 'text-positive'}>{ihsg.changePercent >= 0 ? '+' : ''}{ihsg.changePercent.toFixed(2)}%</span>
+            </div>}
           </div>
-
-          {/* Search Form */}
-          <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <span className="absolute left-3.5 top-2.5 text-xs font-mono font-bold text-slate-400">
-                KODE:
-              </span>
-              <input
-                type="text"
-                value={tickerInput}
-                onChange={(e) => setTickerInput(e.target.value.toUpperCase())}
-                placeholder="Ketik kode saham (contoh: BBRI, PTBA, ITMG, ADRO, BBNI, BMRI, ASII)..."
-                className="w-full bg-white text-slate-900 text-sm font-semibold uppercase rounded-lg pl-16 pr-4 py-2 border border-slate-300 outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-500 shadow-sm"
-              />
+          <div id="search" className="search-stage">
+            <div className="wave" aria-hidden="true">
+              <svg viewBox="0 0 820 320" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="ribbon">
+                    <stop stopColor="#2c40ff" stopOpacity="0"/>
+                    <stop offset=".38" stopColor="#2c40ff"/>
+                    <stop offset=".66" stopColor="#9ebaff"/>
+                    <stop offset=".87" stopColor="#344aff"/>
+                    <stop offset="1" stopColor="#2c40ff" stopOpacity="0"/>
+                  </linearGradient>
+                </defs>
+                {Array.from({length: 68}, (_, i) => (
+                  <path key={i} fill="none" stroke="url(#ribbon)" strokeWidth=".95" opacity={0.92 - i / 100}
+                    d={['M 0',220+i*1.4,'C 240',300-i*4,310,65+i*4,460,137+i*1.65,'S 631',-100+i*3.7,820,96+i*2.9].join(' ')} />
+                ))}
+              </svg>
             </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 cursor-pointer"
-            >
-              {loading ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Search className="w-4 h-4" />
-              )}
-              <span>{loading ? 'Memeriksa...' : 'Cek Nilai'}</span>
-            </button>
-          </form>
-
-          {/* Quick Preset Buttons */}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-slate-400 mr-1">
-              {tradeMode === 'swing' ? 'Saham swing & scalping populer:' : 'Saham dividen & investasi populer:'}
-            </span>
+            <div className="mode" role="group" aria-label="Mode analisis">
+              <button aria-pressed={tradeMode === 'invest'} onClick={() => handleTradeModeChange('invest')}>Investasi</button>
+              <button aria-pressed={tradeMode === 'swing'} onClick={() => handleTradeModeChange('swing')}>Swing trade</button>
+            </div>
+            <h1>{tradeMode === 'invest' ? 'Valuasi saham' : 'Momentum saham'}<span>.</span></h1>
+            <form onSubmit={handleSearch} role="search">
+              <Search size={19} aria-hidden="true" />
+              <input aria-label="Kode saham" placeholder="Cari kode saham" value={tickerInput} autoComplete="off" spellCheck={false}
+                onChange={e => setTickerInput(e.target.value.toUpperCase())} />
+              <button disabled={loading || !tickerInput.trim()}>
+                {loading ? <Loader2 className="animate-spin" size={17}/> : <>Analisis <ArrowUpRight size={17}/></>}
+              </button>
+            </form>
+          </div>
+          <div className="presets" role="group" aria-label="Pilih saham">
             {(tradeMode === 'swing'
               ? ['GOTO', 'BRIS', 'MEDC', 'ANTM', 'TINS', 'PTRO', 'CUAN', 'BREN', 'PANI', 'WIFI', 'BUMI', 'ENRG']
               : ['BBRI', 'BBCA', 'BMRI', 'BBNI', 'ASII', 'TLKM', 'PTBA', 'ITMG', 'ADRO', 'ICBP', 'UNVR', 'KLBF']
@@ -1004,23 +868,18 @@ export default function Home() {
                   setTickerInput(t);
                   fetchStock(t);
                 }}
-                className={`px-2.5 py-1 rounded border font-mono text-xs font-semibold cursor-pointer transition ${
-                  stock?.ticker === t
-                    ? tradeMode === 'swing'
-                      ? 'bg-amber-400 border-amber-500 text-slate-950 shadow-xs'
-                      : 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
-                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400 hover:bg-slate-50'
-                }`}
-              >
+                className="shrink-0 whitespace-nowrap" aria-pressed={stock?.ticker === t} disabled={loading}>
                 {t}
               </button>
             ))}
           </div>
-        </header>
+        </div>
+      </header>
+      <main className="shell space-y-4">
 
         {/* Error Alert */}
         {error && (
-          <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2">
+          <div role="alert" className="p-4 rounded-lg bg-negative-soft border border-negative-line text-negative text-sm flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -1028,104 +887,59 @@ export default function Home() {
 
         {/* TOP PROGRESS BAR LOADING ANIMATION */}
         {loading && (
-          <div className="w-full h-1 bg-slate-200 rounded-full overflow-hidden shadow-inner">
-            <div className="h-full bg-gradient-to-r from-indigo-500 via-sky-400 to-emerald-500 animate-[indeterminate_1.5s_infinite_linear] origin-left w-full" />
+          <div className="w-full h-1 bg-line rounded-full overflow-hidden shadow-inner">
+            <div className="h-full bg-gradient-to-r from-accent via-accent to-positive animate-[indeterminate_1.5s_infinite_linear] origin-left w-full" />
           </div>
         )}
 
-        {/* 2-COLUMN MAIN LAYOUT: KIRI (FUNDAMENTAL & RUMUS) | KANAN (RENCANA BELI & RANKING SAHAM) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-
-          {/* KOLOM KIRI (7 COLS): DATA FUNDAMENTAL, VERDICT, DIVIDEN & RUMUS */}
-          <div className="lg:col-span-7 space-y-6">
+        <div className="bento" aria-busy={loading}>
             {loading && !stock && (
-              <div className="bg-white rounded-xl border border-slate-200 p-8 shadow-sm space-y-6 animate-pulse">
+              <div className="bg-surface rounded-lg border border-line p-8 shadow-sm space-y-6 animate-pulse">
                 <div className="flex items-center gap-4">
-                  <div className="w-14 h-14 rounded-xl bg-slate-200" />
+                  <div className="w-14 h-14 rounded-lg bg-line" />
                   <div className="space-y-2 flex-1">
-                    <div className="h-5 bg-slate-200 rounded w-1/4" />
-                    <div className="h-4 bg-slate-100 rounded w-1/2" />
+                    <div className="h-5 bg-line rounded w-1/4" />
+                    <div className="h-4 bg-inset rounded w-1/2" />
                   </div>
-                  <div className="h-10 bg-slate-200 rounded-lg w-28" />
+                  <div className="h-10 bg-line rounded-lg w-28" />
                 </div>
-                <div className="h-28 bg-slate-100 rounded-xl" />
+                <div className="h-28 bg-inset rounded-lg" />
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[...Array(4)].map((_, i) => (
-                    <div key={i} className="h-20 bg-slate-100 rounded-xl" />
+                    <div key={i} className="h-20 bg-inset rounded-lg" />
                   ))}
                 </div>
-                <div className="py-6 flex flex-col items-center justify-center gap-2 text-slate-400">
-                  <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
-                  <p className="text-xs font-semibold text-slate-600">Mengambil data valuasi & historis dari BEI / Yahoo Finance...</p>
+                <div className="py-6 flex flex-col items-center justify-center gap-2 text-muted">
+                  <Loader2 className="w-6 h-6 animate-spin text-accent" />
+                  <p className="text-xs font-semibold text-plain">Mengambil data valuasi & historis dari BEI / Yahoo Finance...</p>
                 </div>
               </div>
             )}
 
             {stock && evalResult && (
-              <div className={`space-y-6 transition-opacity duration-200 ${loading ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
-                {/* Verdict Hero Card */}
-                <div
-                  className={`p-5 sm:p-6 rounded-xl border bg-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${evalResult.cardBorder}`}
-                >
-                  <div className="space-y-2 flex-1">
-                    <div className="flex items-start sm:items-center gap-3">
-                      {/* Logo Perusahaan */}
-                      <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
-                        <img
-                          src={stock.logoUrl || `https://assets.stockbit.com/logos/companies/${stock.ticker}.png`}
-                          alt={`${stock.ticker} logo`}
-                          className="w-full h-full object-contain"
-                          onError={(e) => {
-                            // Fallback jika logo tidak tersedia di CDN
-                            (e.target as HTMLElement).style.display = 'none';
-                            const parent = (e.target as HTMLElement).parentElement;
-                            if (parent) {
-                              parent.innerHTML = `<span class="font-extrabold text-xs font-mono text-slate-700">${stock.ticker}</span>`;
-                            }
-                          }}
-                        />
+            <>
+                <section id="analysis" className="snapshot">
+                  <div className="issuer">
+                      <div className="issuer-logo w-12 h-12 rounded-lg bg-white border border-line p-1 flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
+                    {missingLogo === stock.ticker ? (
+                      <span className="font-mono text-xs">{stock.ticker.slice(0, 2)}</span>
+                    ) : (
+                      <Image key={stock.ticker} unoptimized width={40} height={40} alt=""
+                        src={stock.logoUrl || `https://assets.stockbit.com/logos/companies/${stock.ticker}.png`}
+                        className="w-full h-full object-contain"
+                        onError={() => setMissingLogo(stock.ticker)}
+                      />
+                    )}
                       </div>
-
-                      <div className="space-y-1 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold text-xs bg-slate-900 text-white px-2.5 py-0.5 rounded shadow-xs">
-                            {stock.ticker}
-                          </span>
-                          <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">{stock.name}</h2>
-                          {stock.marketCapFormatted && (
-                            <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                              M.Cap: {stock.marketCapFormatted}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Sektor & Industri Perusahaan */}
-                        {(stock.sector || stock.industry) && (
-                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 pt-0.5">
-                            {stock.sector && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200/60">
-                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                                Sektor: {stock.sector}
-                              </span>
-                            )}
-                            {stock.industry && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">
-                                Industri: {stock.industry}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                    <div className="min-w-0">
+                      <h2>{stock.ticker}</h2>
+                      <p>{stock.name}</p>
                     </div>
-
-                    <div className="flex items-center gap-3 pt-1 flex-wrap">
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight font-mono">
-                          {formatRupiah(stock.price)}
-                        </span>
+                    <div className="quote">
+                      <strong>{formatRupiah(stock.price)}</strong>
                         <span
                           className={`inline-flex items-center text-xs font-semibold ${
-                            stock.changePercent >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            stock.changePercent >= 0 ? 'text-positive' : 'text-negative'
                           }`}
                         >
                           {stock.changePercent >= 0 ? (
@@ -1136,74 +950,73 @@ export default function Home() {
                           {stock.changePercent >= 0 ? '+' : ''}
                           {stock.changePercent.toFixed(2)}%
                         </span>
-                      </div>
-
-                      {/* OVERALL STOCK RATING BADGE */}
-                      {overallRating && (
-                        <div className="flex items-center gap-2">
-                          <div
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition shadow-2xs ${overallRating.badgeColor}`}
-                          >
-                            <div className="flex items-center gap-0.5">
-                              {[1, 2, 3, 4, 5].map((s) => (
-                                <Star
-                                  key={s}
-                                  className={`w-3.5 h-3.5 ${
-                                    s <= overallRating.stars
-                                      ? 'text-amber-500 fill-amber-400'
-                                      : 'text-slate-300'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                            <span className="font-mono text-xs font-extrabold">
-                              {overallRating.score}/100 Poin
-                            </span>
-                            <span className="text-[10px] font-semibold opacity-90 hidden sm:inline">
-                              • {overallRating.label}
-                            </span>
-                          </div>
-                        </div>
-                      )}
                     </div>
-
-                    {/* BEDAH DIAGNOSA POIN BINTANG (SELALU DITAMPILKAN TRANSPARAN & BLAK-BLAKAN) */}
+                  </div>
+                  <div className="issuer-meta">{[stock.sector, stock.industry, stock.marketCapFormatted && 'Kapitalisasi ' + stock.marketCapFormatted].filter(Boolean).join('  /  ')}</div>
+                  <dl className="metrics">
+                    <div><dt>Nilai wajar</dt><dd>{formatRupiah(stock.fairPrice)}</dd></div>
+                    <div><dt>Batas beli</dt><dd>{formatRupiah(stock.buyLimit)}</dd></div>
+                    <div><dt>Diskon harga</dt><dd className={(stock.marginOfSafety ?? 0) < 0 ? 'text-negative' : 'text-positive'}>
+                      {stock.marginOfSafety === null ? '–' : stock.marginOfSafety.toLocaleString('id-ID') + '%'}
+                    </dd></div>
+                  </dl>
+                  <p className="verdict">{evalResult.explanation}{' '}
+                    {stock.buyLimit !== null && (stock.price <= stock.buyLimit
+                      ? 'Harga saat ini sudah memenuhi batas diskon 15%.'
+                      : 'Untuk mencapai diskon 15%, harga perlu turun ' + formatRupiah(stock.price - stock.buyLimit) + ' per saham.')}
+                  </p>
+                  <div className="insights">
+                    {stock.fairPrice !== null && (
+                      <button aria-expanded={expanded === 'formula'} onClick={() => setExpanded(expanded === 'formula' ? null : 'formula')}>
+                        Cara menghitung nilai wajar <ChevronDown size={16}/>
+                      </button>
+                    )}
                     {overallRating && (
-                      <div className="mt-2.5 p-3.5 rounded-xl bg-slate-50/90 border border-slate-200 text-xs space-y-2.5">
-                        <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-sm">⚖️</span>
-                            <span className="font-bold text-slate-900">
-                              Rincian Diagnosa Poin ({overallRating.stars} Bintang / {overallRating.score} Poin)
-                            </span>
-                          </div>
-                          <span className="text-[10px] font-semibold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">
-                            {tradeMode === 'swing' ? 'Parameter Swing Momentum' : 'Parameter Fundamental Riil'}
-                          </span>
-                        </div>
+                      <button aria-expanded={expanded === 'score'} onClick={() => setExpanded(expanded === 'score' ? null : 'score')}>
+                        {tradeMode === 'invest' ? 'Skor investasi' : 'Skor momentum'}
+                        <span>{overallRating.score} / 100</span><ChevronDown size={16}/>
+                      </button>
+                    )}
+                  </div>
+                </section>
 
-                        <div className="space-y-1.5">
+                <div className="price-view">
+                <StockPriceChart
+                  ticker={stock.ticker}
+                  currentPrice={stock.price}
+                  fairPrice={evalResult.fairPrice && Math.round(evalResult.fairPrice)}
+                  support={stock.technicals?.support}
+                  resistance={stock.technicals?.resistance}
+                  ma20={stock.technicals?.ma20}
+                  data={stock.chartHistory || []}
+                />
+                </div>
+                {expanded === 'score' && overallRating && (
+                  <section className="tile full score-detail">
+                    <h3>Rincian skor {stock.ticker}</h3>
+                    <p className="hint">Setiap faktor menambah atau mengurangi poin. Skor akhir dibatasi antara 0 dan 100.</p>
+                        <div className="grid gap-2 md:grid-cols-2">
                           {overallRating.breakdown.map((b, idx) => (
                             <div
                               key={idx}
-                              className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200/80 text-[11px] gap-2"
+                              className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line/80 text-xs gap-2"
                             >
                               <div className="space-y-0.5 min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-semibold text-slate-500 text-[10px] uppercase tracking-wide">
+                                  <span className="font-semibold text-muted text-xs uppercase tracking-wide">
                                     [{b.category}]
                                   </span>
-                                  <strong className="text-slate-800">{b.item}</strong>
+                                  <strong className="text-white">{b.item}</strong>
                                 </div>
-                                <span className="text-[10px] text-slate-400 block truncate">{b.note}</span>
+                                <span className="text-xs text-muted block">{b.note}</span>
                               </div>
                               <span
-                                className={`font-mono font-bold text-xs px-2 py-0.5 rounded border shrink-0 ${
+                                className={`font-mono font-semibold text-xs px-2 py-0.5 rounded border shrink-0 ${
                                   b.points > 0
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    ? 'bg-positive-soft text-positive border-positive-line'
                                     : b.points < 0
-                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    ? 'bg-negative-soft text-negative border-negative-line'
+                                    : 'bg-inset text-muted border-line'
                                 }`}
                               >
                                 {b.points > 0 ? `+${b.points}` : b.points} poin
@@ -1211,280 +1024,67 @@ export default function Home() {
                             </div>
                           ))}
                         </div>
-
-                        <div className="flex justify-between items-center pt-2 border-t border-slate-200 text-[11px] font-semibold text-slate-700">
-                          <span>Total Akumulasi Skor Akhir:</span>
-                          <span className="font-mono text-xs font-extrabold text-slate-900">
-                            {overallRating.breakdown.map((b, i) => `${i === 0 ? '' : b.points >= 0 ? '+ ' : ''}${b.points}`).join(' ')} = <span className="text-indigo-700 underline font-bold">{overallRating.score} / 100 Poin</span>
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="pt-2 text-xs text-slate-700 space-y-1 bg-white/70 p-3 rounded-lg border border-slate-200/80">
-                      <p className="font-medium text-slate-900">{evalResult.explanation}</p>
-                      <p className="text-slate-600">{evalResult.actionHint}</p>
-                    </div>
-                  </div>
-
-                  {/* Status Badge & Kesimpulan Angka */}
-                  <div className="border-t sm:border-t-0 sm:border-l border-slate-200 pt-3 sm:pt-0 sm:pl-5 text-left sm:text-right shrink-0 min-w-[190px]">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                      KESIMPULAN VALUASI
-                    </span>
-                    <span
-                      className={`inline-block mt-1 px-3 py-1 rounded-full text-xs font-bold border ${evalResult.badgeClass}`}
-                    >
-                      {evalResult.title}
-                    </span>
-
-                    <div className="mt-3 text-xs space-y-1">
-                      <div className="text-slate-500">
-                        Estimasi Harga Wajar:{' '}
-                        <span className="font-bold text-slate-900 font-mono">
-                          {formatRupiah(evalResult.fairPrice)}
-                        </span>
-                      </div>
-                      {evalResult.marginOfSafety !== null && (
-                        <div className="text-slate-500">
-                          Diskon (Margin of Safety):{' '}
-                          <span
-                            className={`font-bold font-mono ${
-                              evalResult.marginOfSafety >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
-                          >
-                            {evalResult.marginOfSafety >= 0 ? '+' : ''}
-                            {evalResult.marginOfSafety.toFixed(1)}%
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* GRAFIK PERGERAKAN HARGA SAHAM (LINE CHART) */}
-                <StockPriceChart
-                  ticker={stock.ticker}
-                  currentPrice={stock.price}
-                  fairPrice={evalResult.fairPrice}
-                  support={stock.technicals?.support}
-                  resistance={stock.technicals?.resistance}
-                  ma20={stock.technicals?.ma20}
-                  data={stock.chartHistory || []}
-                />
-
-                {/* BLOCK / TAB RUMUS PERHITUNGAN HARGA WAJAR */}
-                <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden transition-all">
-                  <button
-                    type="button"
-                    onClick={() => setShowFormulaDetails(!showFormulaDetails)}
-                    className="w-full p-4 flex items-center justify-between bg-slate-50/70 hover:bg-slate-50 text-left transition-colors cursor-pointer border-b border-slate-200"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-1.5 rounded-lg bg-slate-200 text-slate-700">
-                        <Calculator className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
-                          Bedah Rumus & Perhitungan Angka Riil
-                          <span className="text-[10px] font-normal text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                            Transparan
-                          </span>
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          Lihat kalkulasi harga wajar ({formatRupiah(evalResult.fairPrice)}) langkah demi langkah.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-slate-400">
-                      {showFormulaDetails ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-                    </div>
-                  </button>
-
-                  {showFormulaDetails && (
-                    <div className="p-4 sm:p-5 space-y-4 text-xs divide-y divide-slate-100">
-                      {/* Rumus 1: Harga Wajar PER */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                            1. Rumus Harga Wajar PER = EPS × Rata-rata PER 5 Tahun
-                          </span>
-                          <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                            {formatRupiah(stock.per.fairPrice)}
-                          </span>
-                        </div>
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 font-mono text-[11px] text-slate-700">
-                          = Rp {stock.eps ? stock.eps.toLocaleString('id-ID') : '0'} × {stock.per.mean.toFixed(1)}x = <strong className="text-slate-900">{formatRupiah(stock.per.fairPrice)}</strong>
-                        </div>
-                      </div>
-
-                      {/* Rumus 2: Harga Wajar PBV */}
-                      <div className="space-y-1.5 pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                            2. Rumus Harga Wajar PBV = BVPS × Rata-rata PBV 5 Tahun
-                          </span>
-                          <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                            {formatRupiah(stock.pbv.fairPrice)}
-                          </span>
-                        </div>
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 font-mono text-[11px] text-slate-700">
-                          = Rp {stock.bvps ? stock.bvps.toLocaleString('id-ID') : '0'} × {stock.pbv.mean.toFixed(2)}x = <strong className="text-slate-900">{formatRupiah(stock.pbv.fairPrice)}</strong>
-                        </div>
-                      </div>
-
-                      {/* Rumus 3: Rata-rata Komposit & MoS */}
-                      <div className="space-y-1.5 pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-                            3. Rata-rata Komposit & Margin of Safety
-                          </span>
-                          <span className={`font-mono font-bold px-2 py-0.5 rounded border ${evalResult.badgeClass}`}>
-                            MoS: {evalResult.marginOfSafety !== null ? `${evalResult.marginOfSafety >= 0 ? '+' : ''}${evalResult.marginOfSafety.toFixed(1)}%` : '-'}
-                          </span>
-                        </div>
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 font-mono text-[11px] space-y-1 text-slate-700">
-                          <div>Harga Wajar = ({formatRupiah(stock.per.fairPrice)} + {formatRupiah(stock.pbv.fairPrice)}) ÷ 2 = <strong className="text-indigo-700">{formatRupiah(evalResult.fairPrice)}</strong></div>
-                          <div>MoS = (({formatRupiah(evalResult.fairPrice)} - {formatRupiah(stock.price)}) ÷ {formatRupiah(evalResult.fairPrice)}) × 100% = <strong className={evalResult.marginOfSafety !== null && evalResult.marginOfSafety >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{evalResult.marginOfSafety !== null ? `${evalResult.marginOfSafety >= 0 ? '+' : ''}${evalResult.marginOfSafety.toFixed(1)}%` : '-'}</strong></div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Side-by-side PER & PBV Cards (DENGAN EPS & BVPS) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* PER Card */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
-                    <div className="flex justify-between items-start border-b border-slate-100 pb-2.5">
-                      <div>
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                          1. PER (Price to Earnings)
-                        </span>
-                        <div className="flex items-baseline gap-2 mt-0.5">
-                          <span className="text-xl sm:text-2xl font-extrabold text-slate-900">
-                            {stock.per.current ? `${stock.per.current.toFixed(1)}x` : 'N/A (Rugi)'}
-                          </span>
-                          <span className="text-xs text-slate-400">Current</span>
-                        </div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                        !stock.per.current || stock.per.current <= 0
-                          ? 'bg-slate-100 text-slate-500 border-slate-200'
-                          : stock.per.current < stock.per.minus1SD
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : stock.per.current > stock.per.mean
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : 'bg-amber-50 text-amber-700 border-amber-200'
-                      }`}>
-                        {stock.per.current ? `${stock.per.current < stock.per.minus1SD ? 'Diskon' : stock.per.current > stock.per.mean ? 'Mahal' : 'Wajar'}` : 'Rugi'}
-                      </span>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-emerald-50/40 border border-emerald-100 text-[11px] space-y-0.5">
-                      <div className="flex justify-between items-center font-bold text-emerald-900">
-                        <span>EPS (Laba Bersih per Lembar):</span>
-                        <span className="font-mono text-xs">{stock.eps ? `Rp ${stock.eps.toLocaleString('id-ID')}` : '-'}</span>
-                      </div>
-                      <p className="text-emerald-700 text-[10px]">
-                        Laba Rp {stock.eps ? (stock.eps * 100).toLocaleString('id-ID') : '0'} per 1 lot saham per tahun.
+                  </section>
+                )}
+                {expanded === 'formula' && stock.fairPrice !== null && (
+                  <section className="tile full formula-detail space-y-3 text-sm text-plain">
+                    <h3>Asumsi nilai wajar</h3>
+                      <p>Model memakai EPS 12 bulan terakhir sebagai perkiraan laba tahun depan.
+                        Asumsi imbal hasil 12% berlaku untuk semua emiten.</p>
+                      <p>Jika EPS dibagi nilai buku per saham melebihi 12% dan ekuitas positif,
+                        model mengasumsikan pertumbuhan 4% per tahun dan menyisihkan 4% nilai buku untuk reinvestasi.
+                        Untuk kondisi lain, pertumbuhan diasumsikan nol.</p>
+                      <p className="font-mono">
+                        Nilai wajar = ({stock.eps?.toLocaleString('id-ID')} − {((stock.growth ?? 0) * 100)}% × {(stock.bvps ?? 0).toLocaleString('id-ID')}) ÷ (12% − {(stock.growth ?? 0) * 100}%) = {formatRupiah(stock.fairPrice)}
                       </p>
-                    </div>
+                      <div className="grid grid-cols-3 gap-2 border-y border-line py-3 tabular-nums">
+                        {[[10, stock.high], [12, stock.fairPrice], [14, stock.low]].map(([rate, value]) => (
+                          <div key={rate}>Imbal hasil {rate}%<strong className="block">{formatRupiah(value)}</strong></div>
+                        ))}
+                      </div>
+                      <p>Batas beli = 85% nilai wajar, dibulatkan ke bawah ke rupiah penuh.
+                        Diskon = (1 − harga pasar ÷ nilai wajar) × 100%.</p>
+                  </section>
+                )}
 
-                    <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Diskon (-1σ)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.per.minus1SD.toFixed(1)}x</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Normal (Mean)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.per.mean.toFixed(1)}x</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Mahal (+1σ)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.per.plus1SD.toFixed(1)}x</span>
-                      </div>
-                    </div>
-                  </div>
+                <section className="tile ratio">
+                  <h3>Harga terhadap laba (PER)</h3>
+                  <strong>{figure(stock.per.current, '×')}</strong>
+                  <p>{stock.per.current === null
+                    ? 'PER memerlukan laba per saham yang positif.'
+                    : 'Harga satu saham setara dengan ' + figure(stock.per.current) + ' kali laba per saham selama 12 bulan terakhir.'}</p>
+                  <footer>Laba per saham (EPS) <span>{stock.eps === null ? '–' : 'Rp ' + figure(stock.eps)}</span></footer>
+                </section>
+                <section className="tile ratio">
+                  <h3>Harga terhadap nilai buku (PBV)</h3>
+                  <strong>{figure(stock.pbv.current, '×')}</strong>
+                  <p>{stock.pbv.current === null
+                    ? 'PBV memerlukan nilai buku per saham yang positif.'
+                    : 'Untuk setiap Rp1 ekuitas perusahaan, pasar membayar Rp' + figure(stock.pbv.current) + '.'}</p>
+                  <footer>Nilai buku per saham <span>{formatRupiah(stock.bvps)}</span></footer>
+                </section>
+                <section className="tile ratio">
+                  <h3>Imbal hasil dividen</h3>
+                  <strong>{figure(stock.dividend.yieldPercent, '%')}</strong>
+                  <p>Perbandingan dividen tahunan dengan harga saham saat ini. Jumlah pembayaran berikutnya bisa berubah.</p>
+                  <footer>Dividen per saham <a href="#dividends">{formatRupiah(stock.dividend.annualRate)} <ArrowUpRight size={14}/></a></footer>
+                </section>
 
-                  {/* PBV Card */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
-                    <div className="flex justify-between items-start border-b border-slate-100 pb-2.5">
-                      <div>
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                          2. PBV (Price to Book Value)
-                        </span>
-                        <div className="flex items-baseline gap-2 mt-0.5">
-                          <span className="text-xl sm:text-2xl font-extrabold text-slate-900">
-                            {stock.pbv.current ? `${stock.pbv.current.toFixed(2)}x` : '-'}
-                          </span>
-                          <span className="text-xs text-slate-400">Current</span>
-                        </div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                        !stock.pbv.current || stock.pbv.current <= 0
-                          ? 'bg-slate-100 text-slate-500 border-slate-200'
-                          : stock.pbv.current < stock.pbv.minus1SD
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : stock.pbv.current > stock.pbv.mean
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : 'bg-amber-50 text-amber-700 border-amber-200'
-                      }`}>
-                        {stock.pbv.current ? `${stock.pbv.current < stock.pbv.minus1SD ? 'Diskon' : stock.pbv.current > stock.pbv.mean ? 'Mahal' : 'Wajar'}` : '-'}
-                      </span>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-blue-50/40 border border-blue-100 text-[11px] space-y-0.5">
-                      <div className="flex justify-between items-center font-bold text-blue-900">
-                        <span>BVPS (Nilai Modal per Lembar):</span>
-                        <span className="font-mono text-xs">{stock.bvps ? `Rp ${stock.bvps.toLocaleString('id-ID')}` : '-'}</span>
-                      </div>
-                      <p className="text-blue-700 text-[10px]">
-                        Nilai aset bersih jika seluruh utang dilunasi hari ini.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Diskon (-1σ)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.pbv.minus1SD.toFixed(2)}x</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Normal (Mean)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.pbv.mean.toFixed(2)}x</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-slate-50 border border-slate-100">
-                        <span className="text-slate-400 text-[10px] block">Mahal (+1σ)</span>
-                        <span className="font-mono font-bold text-slate-700">{stock.pbv.plus1SD.toFixed(2)}x</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* FITUR 1: CARD KESEHATAN KEUANGAN & ANTI VALUE TRAP */}
+                <QuarterlyReport key={stock.ticker} ticker={stock.ticker} />
                 {stock.health && (() => {
                   const h = stock.health;
                   let score = 0;
-                  const warnings: string[] = [];
-                  const strengths: string[] = [];
 
                   // 1. ROE (Maksimal 30 poin)
                   if (h.roe !== null) {
                     if (h.roe >= 15) {
                       score += 30;
-                      strengths.push(`ROE prima (${h.roe}%)`);
                     } else if (h.roe >= 10) {
                       score += 22;
-                      strengths.push(`ROE solid (${h.roe}%)`);
                     } else if (h.roe >= 5) {
                       score += 14;
                     } else {
                       score += 5;
-                      warnings.push(`ROE rendah (${h.roe}%), efisiensi laba atas modal minim`);
                     }
                   } else {
                     score += 15;
@@ -1493,20 +1093,15 @@ export default function Home() {
                   // 2. DER / Utang (Maksimal 30 poin)
                   if (h.isBank) {
                     score += 25; // Bank wajar leverage tinggi
-                    strengths.push('Sektor Perbankan (Leverage regulasi OJK)');
                   } else if (h.der !== null) {
                     if (h.der <= 0.8) {
                       score += 30;
-                      strengths.push(`Utang sangat aman (DER ${h.der}x)`);
                     } else if (h.der <= 1.5) {
                       score += 22;
-                      strengths.push(`Utang terkendali (DER ${h.der}x)`);
                     } else if (h.der <= 2.2) {
                       score += 12;
-                      warnings.push(`Rasio utang mulai tinggi (DER ${h.der}x)`);
                     } else {
                       score += 4;
-                      warnings.push(`Beban utang tinggi (DER ${h.der}x)`);
                     }
                   } else {
                     score += 18;
@@ -1516,15 +1111,12 @@ export default function Home() {
                   if (h.profitMargin !== null) {
                     if (h.profitMargin >= 15) {
                       score += 20;
-                      strengths.push(`Margin laba tebal (${h.profitMargin}%)`);
                     } else if (h.profitMargin >= 8) {
                       score += 15;
-                      strengths.push(`Margin laba sehat (${h.profitMargin}%)`);
                     } else if (h.profitMargin >= 2) {
                       score += 10;
                     } else {
                       score += 2;
-                      warnings.push(`Margin laba tipis (${h.profitMargin}%)`);
                     }
                   } else {
                     score += 10;
@@ -1535,321 +1127,101 @@ export default function Home() {
                   if (growth !== null) {
                     if (growth >= 10) {
                       score += 20;
-                      strengths.push(`Laba bertumbuh kuat (+${growth}%)`);
                     } else if (growth >= 0) {
                       score += 14;
-                      strengths.push(`Laba bertumbuh YoY (+${growth}%)`);
                     } else if (growth >= -15) {
                       score += 8;
-                      warnings.push(`Pertumbuhan laba terkontraksi (${growth}%)`);
                     } else {
                       score += 2;
-                      warnings.push(`Penurunan laba tajam (${growth}%)`);
                     }
                   } else {
                     score += 10;
                   }
 
                   // Tentukan Badge & Status
-                  let badgeText = '🟢 Fundamental Sehat';
-                  let badgeBg = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                  let badgeText = 'Fundamental Sehat';
+                  let badgeBg = 'bg-positive-soft text-positive border-positive-line';
                   if (score < 45 || (h.roe !== null && h.roe < 3 && h.der !== null && h.der > 2.0)) {
-                    badgeText = '⚠️ Waspada Risiko';
-                    badgeBg = 'bg-rose-50 text-rose-800 border-rose-200';
+                    badgeText = 'Waspada Risiko';
+                    badgeBg = 'bg-negative-soft text-negative border-negative-line';
                   } else if (score < 68) {
-                    badgeText = '🟡 Cukup Solid';
-                    badgeBg = 'bg-amber-50 text-amber-800 border-amber-200';
+                    badgeText = 'Cukup Solid';
+                    badgeBg = 'bg-warning-soft text-warning border-warning-line';
                   }
 
                   return (
-                    <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-2.5 border-b border-slate-100 gap-2">
-                        <div className="flex items-center gap-2">
-                          <div className="p-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-700">
-                            <Activity className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <h3 className="text-xs sm:text-sm font-bold text-slate-900">Kesehatan Finansial & Anti "Value Trap"</h3>
-                            <p className="text-[11px] text-slate-500">Evaluasi multi-faktor: cetak laba, beban utang, margin & tren pertumbuhan.</p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-1 rounded-md text-xs font-bold border flex items-center gap-1.5 ${badgeBg}`}>
-                            <span>{badgeText}</span>
-                            <span className="font-mono text-[11px] opacity-80">({score}/100)</span>
-                          </span>
-                        </div>
+                    <section className="tile diagnostics">
+                      <div className="tile-heading">
+                        <h3>Kesehatan keuangan</h3>
+                        <span className={badgeBg}>{badgeText} · {score}/100</span>
                       </div>
-
-                      {/* 4 Kartu Metrik Utama */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                        {/* ROE */}
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                          <span className="text-[10px] text-slate-500 font-medium block">ROE (Cetak Laba)</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className={`font-mono font-bold text-sm ${h.roe !== null && h.roe >= 15 ? 'text-emerald-700' : h.roe !== null && h.roe < 5 ? 'text-rose-600' : 'text-slate-800'}`}>
-                              {h.roe !== null ? `${h.roe}%` : '-'}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block leading-tight">
-                            {h.roe !== null && h.roe >= 15 ? '✅ Sangat Efisien' : h.roe !== null && h.roe >= 8 ? 'Lumayan' : h.roe !== null && h.roe >= 5 ? 'Sedang' : 'Rendah'}
-                          </span>
-                        </div>
-
-                        {/* DER (Debt to Equity) */}
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                          <span className="text-[10px] text-slate-500 font-medium block">DER (Rasio Utang)</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className={`font-mono font-bold text-sm ${h.der !== null && h.der <= 1.0 ? 'text-emerald-700' : h.der !== null && h.der > 2.0 ? 'text-rose-700' : 'text-slate-800'}`}>
-                              {h.der !== null ? `${h.der}x` : h.isBank ? 'N/A (Bank)' : '-'}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block leading-tight">
-                            {h.isBank ? 'Sektor Finansial' : h.der !== null && h.der <= 1.0 ? '✅ Utang Aman' : h.der !== null && h.der <= 2.0 ? 'Utang Sedang' : 'Waspada Utang'}
-                          </span>
-                        </div>
-
-                        {/* Profit Margin */}
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                          <span className="text-[10px] text-slate-500 font-medium block">Net Margin</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className="font-mono font-bold text-sm text-slate-800">
-                              {h.profitMargin !== null ? `${h.profitMargin}%` : '-'}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block leading-tight">
-                            {h.profitMargin !== null && h.profitMargin >= 10 ? '✅ Margin Tebal' : 'Margin Laba'}
-                          </span>
-                        </div>
-
-                        {/* Revenue / Earnings Growth */}
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                          <span className="text-[10px] text-slate-500 font-medium block">Pertumbuhan Laba</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className={`font-mono font-bold text-sm ${
-                              h.earningsGrowth !== null && h.earningsGrowth >= 0
-                                ? 'text-emerald-700'
-                                : h.earningsGrowth !== null
-                                ? 'text-rose-700'
-                                : 'text-slate-800'
-                            }`}>
-                              {h.earningsGrowth !== null
-                                ? `${h.earningsGrowth >= 0 ? '+' : ''}${h.earningsGrowth}%`
-                                : h.revenueGrowth !== null
-                                ? `${h.revenueGrowth >= 0 ? '+' : ''}${h.revenueGrowth}%`
-                                : '-'}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block leading-tight">
-                            {h.earningsGrowth !== null && h.earningsGrowth >= 0 ? '📈 Laba Naik YoY' : h.earningsGrowth !== null ? '📉 Laba Turun YoY' : 'Pertumbuhan YoY'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Baris Rincian Diagnosa: Kenapa Status Ini Diberikan */}
-                      <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-slate-500 font-medium">Diagnosa Skor:</span>
-                          {strengths.map((s, idx) => (
-                            <span key={idx} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center gap-1">
-                              ✓ {s}
-                            </span>
-                          ))}
-                          {warnings.map((w, idx) => (
-                            <span key={idx} className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-100 flex items-center gap-1 font-medium">
-                              ⚠️ {w}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
+                      <dl>
+                        <Indicator label="Imbal hasil ekuitas (ROE)" value={figure(h.roe, '%')}>
+                          Laba bersih dibandingkan dengan modal pemegang saham.
+                        </Indicator>
+                        <Indicator label="Utang terhadap ekuitas (DER)" value={h.isBank ? 'Tidak dinilai' : figure(h.der, '×')}>
+                          {h.isBank ? 'Untuk sektor keuangan, model memakai bobot tetap karena struktur pendanaannya berbeda.' : 'Jumlah utang untuk setiap Rp1 modal pemegang saham.'}
+                        </Indicator>
+                        <Indicator label="Margin laba bersih" value={figure(h.profitMargin, '%')}>
+                          Persentase pendapatan yang tersisa sebagai laba setelah semua biaya dan pajak.
+                        </Indicator>
+                        <Indicator label={h.earningsGrowth !== null ? 'Pertumbuhan laba' : 'Pertumbuhan pendapatan'} value={figure(growth, '%')}>
+                          Perubahan dibandingkan dengan periode yang sama tahun lalu.
+                        </Indicator>
+                      </dl>
+                    </section>
                   );
                 })()}
-
-                {/* FITUR KHUSUS TRADING: RADAR TEKNIKAL & MOMENTUM SWING */}
                 {stock.technicals && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-2.5 border-b border-slate-100 gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700">
-                          <Flame className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                            Radar Teknikal & Momentum Swing
-                            <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100">
-                              Trader Setup
-                            </span>
-                          </h3>
-                          <p className="text-[11px] text-slate-500">Cek RSI, aliran volume spike & posisi Moving Average untuk timing entry cepat.</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {stock.technicals.activeTags && stock.technicals.activeTags.length > 0 ? (
-                          stock.technicals.activeTags.map((tag, idx) => (
-                            <span
-                              key={idx}
-                              title={tag.tooltip}
-                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold border flex items-center gap-1 shadow-2xs ${tag.badge}`}
-                            >
-                              {tag.label}
-                            </span>
-                          ))
-                        ) : (
-                          <span className={`px-2.5 py-1 rounded-md text-xs font-bold border flex items-center gap-1.5 ${stock.technicals.signalBadge}`}>
-                            {stock.technicals.signal}
-                          </span>
-                        )}
-                      </div>
+                  <section className="tile diagnostics">
+                    <div className="tile-heading">
+                      <h3>Pergerakan harga dan volume</h3>
+                      <span className="text-plain bg-inset">{stock.technicals.trend === 'uptrend' ? 'Tren naik' : stock.technicals.trend === 'downtrend' ? 'Tren turun' : 'Tren mendatar'}</span>
                     </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                      {/* RSI (14) */}
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-[10px] text-slate-500 font-medium block">RSI (14 Hari)</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className={`font-mono font-bold text-sm ${
-                            stock.technicals.rsi <= 35
-                              ? 'text-emerald-700 font-extrabold'
-                              : stock.technicals.rsi >= 70
-                              ? 'text-rose-700'
-                              : 'text-slate-800'
-                          }`}>
-                            {stock.technicals.rsi}
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-slate-400 block leading-tight">
-                          {stock.technicals.rsi <= 30
-                            ? '🔥 Sangat Murah (Oversold)'
-                            : stock.technicals.rsi <= 45
-                            ? 'Bawah (Siap Mantul)'
-                            : stock.technicals.rsi >= 70
-                            ? '⚠️ Terlalu Panas (Overbought)'
-                            : 'Zona Netral'}
-                        </span>
-                      </div>
-
-                      {/* Moving Average Status (MA5, MA10, MA20) */}
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                        <div className="flex justify-between items-center">
-                          <span className="text-[10px] text-slate-500 font-medium block">Moving Averages</span>
-                          {stock.technicals.isBullishAlignment && (
-                            <span className="text-[9px] font-extrabold text-emerald-800 bg-emerald-100 px-1 rounded">
-                              Bullish 5 &gt; 10 &gt; 20
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono font-semibold space-y-0.5 pt-0.5">
-                          <div className="flex justify-between">
-                            <span className="text-slate-500 font-sans text-[10px]">MA5 (1W):</span>
-                            <span className={stock.price >= (stock.technicals.ma5 || 0) ? 'text-emerald-700 font-bold' : 'text-slate-700'}>
-                              {stock.technicals.ma5 ? formatRupiah(stock.technicals.ma5) : '-'}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span className="text-slate-500 font-sans text-[10px]">MA10 (2W):</span>
-                            <span className={stock.price >= (stock.technicals.ma10 || 0) ? 'text-emerald-700 font-bold' : 'text-slate-700'}>
-                              {stock.technicals.ma10 ? formatRupiah(stock.technicals.ma10) : '-'}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span className="text-slate-500 font-sans text-[10px]">MA20 (1M):</span>
-                            <span className={stock.price >= (stock.technicals.ma20 || 0) ? 'text-emerald-700 font-bold' : 'text-slate-700'}>
-                              {stock.technicals.ma20 ? formatRupiah(stock.technicals.ma20) : '-'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Volume Spike Ratio */}
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-[10px] text-slate-500 font-medium block">Aktivitas Volume</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className={`font-mono font-bold text-sm ${
-                            stock.technicals.volSpike >= 1.5 ? 'text-indigo-700 font-extrabold' : 'text-slate-800'
-                          }`}>
-                            {stock.technicals.volSpike}x
-                          </span>
-                          <span className="text-[10px] text-slate-400">vs Rata-rata</span>
-                        </div>
-                        <span className="text-[10px] text-slate-400 block leading-tight">
-                          {stock.technicals.volSpike >= 2.0
-                            ? '🚀 Spike Besar (Smart Money)'
-                            : stock.technicals.volSpike >= 1.2
-                            ? 'Cukup Ramai'
-                            : 'Volume Normal / Sepi'}
-                        </span>
-                      </div>
-
-                      {/* Area Support & Resistance 20 Hari */}
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-[10px] text-slate-500 font-medium block">Range 20 Hari</span>
-                        <div className="text-[11px] font-mono font-semibold space-y-0.5">
-                          <div className="flex justify-between text-rose-700">
-                            <span>Resist:</span>
-                            <span>{formatRupiah(stock.technicals.resistance)}</span>
-                          </div>
-                          <div className="flex justify-between text-emerald-700">
-                            <span>Supp:</span>
-                            <span>{formatRupiah(stock.technicals.support)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                    <dl>
+                      <Indicator label="Momentum (RSI 14)" value={figure(stock.technicals.rsi)}>
+                        Skala 0–100. Di atas 70, kenaikan mendominasi 14 sesi terakhir. Di bawah 30, penurunan mendominasi.
+                      </Indicator>
+                      <Indicator label="Volume relatif" value={figure(stock.technicals.volSpike, '×')}>
+                        Volume transaksi terakhir dibandingkan dengan rata-rata 20 sesi. Angka 2× berarti dua kali lipat.
+                      </Indicator>
+                      <Indicator label="Rata-rata harga penutupan" value={formatRupiah(stock.technicals.ma20)}>
+                        Rata-rata 20 sesi. Untuk 5 sesi, {formatRupiah(stock.technicals.ma5)}. Untuk 10 sesi, {formatRupiah(stock.technicals.ma10)}.
+                      </Indicator>
+                      <Indicator label="Rentang 20 sesi" value={formatRupiah(stock.technicals.support) + ' – ' + formatRupiah(stock.technicals.resistance)}>
+                        Harga terendah dan tertinggi yang dipakai grafik sebagai acuan support dan resistance.
+                      </Indicator>
+                    </dl>
+                  </section>
                 )}
-
-                {/* Dividend Highlight Section */}
-                <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-2.5 border-b border-slate-100 gap-2">
-                    <div className="flex items-center gap-2">
-                      <Coins className="w-4 h-4 text-emerald-600" />
-                      <div>
-                        <h3 className="text-xs sm:text-sm font-bold text-slate-900">Informasi & Riwayat Dividen</h3>
-                      </div>
-                    </div>
-
-                    {stock.dividend.yieldPercent !== null ? (
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-xs text-slate-500">Dividend Yield:</span>
-                        <span className="text-base font-extrabold text-emerald-700 font-mono">
-                          {stock.dividend.yieldPercent.toFixed(2)}%
-                        </span>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded">
-                        Non-Dividen / Belum Rutin
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Tabel Riwayat Dividen Masa Lalu */}
+                <section id="dividends" className="tile half dividend-target">
+                  <h3>Riwayat dividen</h3>
+                  <p className="hint">{stock.dividend.history?.length ? 'Pembeli pada cum date masih berhak atas dividen. Pembeli mulai ex date tidak menerima dividen periode itu.' : 'Belum ada pembayaran dividen yang tercatat.'}</p>
+                  {stock.dividend.payoutFrequencyText && <p className="hint">Frekuensi historis {stock.dividend.payoutFrequencyText.toLowerCase()}.</p>}
                   {stock.dividend.history && stock.dividend.history.length > 0 && (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-[11px] text-left border-collapse">
+                      <table className="w-full text-xs text-left border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-200 text-slate-500 font-semibold bg-slate-50/70">
-                            <th className="py-2 px-2.5">Tanggal Ex-Date</th>
-                            <th className="py-2 px-2.5 text-right">Harga Cum-Date / Lembar</th>
-                            <th className="py-2 px-2.5 text-right">Dividen / Lembar (DPS)</th>
-                            <th className="py-2 px-2.5 text-right">Yield saat Cum-Date</th>
+                          <tr className="border-b border-line text-muted font-semibold bg-inset/70">
+                            <th className="py-2 px-2.5">Ex date</th>
+                            <th className="py-2 px-2.5 text-right">Harga cum date</th>
+                            <th className="py-2 px-2.5 text-right">Dividen per saham</th>
+                            <th className="py-2 px-2.5 text-right">Imbal hasil</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 text-slate-700">
+                        <tbody className="divide-y divide-line text-plain">
                           {stock.dividend.history.slice(0, 5).map((item: DividendPayment, idx: number) => (
-                            <tr key={idx} className="hover:bg-slate-50/80">
-                              <td className="py-2 px-2.5 font-medium text-slate-900">{formatDate(item.date)}</td>
-                              <td className="py-2 px-2.5 text-right font-mono font-semibold text-slate-700">
+                            <tr key={idx} className="hover:bg-inset/80">
+                              <td data-title="Ex date" className="py-2 px-2.5 font-medium text-white">{formatDate(item.date)}</td>
+                              <td data-title="Harga cum date" className="py-2 px-2.5 text-right font-mono font-semibold text-plain">
                                 {item.cumPrice ? formatRupiah(item.cumPrice) : '-'}
                               </td>
-                              <td className="py-2 px-2.5 text-right font-mono font-bold text-emerald-700 text-xs">
+                              <td data-title="Dividen per saham" className="py-2 px-2.5 text-right font-mono font-semibold text-positive text-xs">
                                 Rp {item.amount.toLocaleString('id-ID')}
                               </td>
-                              <td className="py-2 px-2.5 text-right font-mono text-slate-600">
+                              <td data-title="Imbal hasil" className="py-2 px-2.5 text-right font-mono text-plain">
                                 {item.yieldOnCum ? (
-                                  <span className="font-semibold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
+                                  <span className="font-semibold text-positive bg-positive-soft px-1.5 py-0.5 rounded border border-positive-line">
                                     {item.yieldOnCum.toFixed(1)}%
                                   </span>
                                 ) : (
@@ -1862,33 +1234,25 @@ export default function Home() {
                       </table>
                     </div>
                   )}
-
-                  {/* KALKULATOR TARGET DIVIDEN TAHUNAN (EMBEDDED LANGSUNG) */}
-                  <div className="pt-3 border-t border-slate-200 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <div className="p-1 rounded bg-emerald-100 text-emerald-800">
-                        <Target className="w-3.5 h-3.5" />
-                      </div>
-                      <span className="text-xs font-bold text-slate-900">
-                        Kalkulator Target Dividen Pasif ({stock.ticker})
-                      </span>
-                    </div>
-
+                </section>
+                <section className="tile half dividend-target">
+                  <h3>Target dividen tahunan</h3>
+                  <p className="hint">Hitung jumlah lot dan modal pada harga sekarang jika dividen per saham tetap sama.</p>
                     {stock.dividend.annualRate && stock.dividend.annualRate > 0 ? (
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                      <div className="p-3.5 rounded-lg bg-inset border border-line space-y-3 text-xs">
                         <div>
-                          <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                            Mau dapat dividen pasif berapa per tahun?
+                          <label className="text-xs font-semibold text-plain block mb-1">
+                            Target per tahun (Rp)
                           </label>
                           <div className="flex items-center gap-2">
                             <div className="relative flex-1">
-                              <span className="absolute left-2.5 top-2 font-mono font-bold text-slate-400 text-xs">Rp</span>
-                              <input
+                              <span className="absolute left-2.5 top-2 font-mono font-semibold text-muted text-xs">Rp</span>
+                        <input inputMode="numeric" aria-label="Target dividen tahunan"
                                 type="text"
                                 value={targetDivInput}
                                 onChange={(e) => setTargetDivInput(formatThousand(e.target.value))}
                                 placeholder="10.000.000"
-                                className="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-2.5 py-1.5 text-xs font-bold font-mono text-slate-900 outline-none focus:border-slate-500"
+                                className="w-full bg-surface border border-line rounded-lg pl-8 pr-2.5 py-1.5 text-xs font-semibold font-mono text-white outline-none focus:border-line"
                               />
                             </div>
                             <div className="flex gap-1">
@@ -1897,7 +1261,7 @@ export default function Home() {
                                   key={amt}
                                   type="button"
                                   onClick={() => setTargetDivInput(formatThousand(amt))}
-                                  className="px-2 py-1.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium text-[10px] cursor-pointer"
+                                  className="px-2 py-1.5 rounded bg-surface hover:bg-inset border border-line text-plain font-medium text-xs cursor-pointer"
                                 >
                                   {amt / 1000000} Jt
                                 </button>
@@ -1907,170 +1271,82 @@ export default function Home() {
                         </div>
 
                         {divTargetResult && (
-                          <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200/80 space-y-2 text-[11px]">
+                          <div className="p-3 rounded-lg bg-positive-soft/70 border border-positive-line/80 space-y-2 text-xs">
                             <div className="flex justify-between items-center">
-                              <span className="text-slate-600">Kebutuhan Lot Saham:</span>
-                              <span className="font-extrabold text-emerald-800 font-mono text-xs">
+                              <span className="text-plain">Jumlah lot</span>
+                              <span className="font-semibold text-positive font-mono text-xs">
                                 {divTargetResult.requiredLots.toLocaleString('id-ID')} Lot ({divTargetResult.requiredShares.toLocaleString('id-ID')} lembar)
                               </span>
                             </div>
                             <div className="flex justify-between items-center">
-                              <span className="text-slate-600">Estimasi Modal yang Dibutuhkan:</span>
-                              <span className="font-extrabold text-slate-900 font-mono text-xs">
+                              <span className="text-plain">Modal pembelian</span>
+                              <span className="font-semibold text-white font-mono text-xs">
                                 {formatRupiah(divTargetResult.totalCapitalNeeded)}
                               </span>
                             </div>
-                            <div className="pt-1 border-t border-emerald-200/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <span className="text-[10px] text-slate-500">
-                                * Dividen terakhir Rp {divTargetResult.divPerShare.toLocaleString('id-ID')} / lembar @ {formatRupiah(stock.price)}.
+                            <div className="pt-1 border-t border-positive-line/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <span className="text-xs text-muted">
+                                Estimasi dividen tahunan Rp {divTargetResult.divPerShare.toLocaleString('id-ID')} per saham pada harga {formatRupiah(stock.price)}.
                               </span>
                               <button
                                 type="button"
                                 onClick={() => {
                                   setBudgetInput(formatThousand(divTargetResult.totalCapitalNeeded));
                                   setHasPosition(false);
-                                  setRightPanelTab('plan');
+                                  document.getElementById('tools')?.scrollIntoView();
+
                                 }}
-                                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] flex items-center justify-center gap-1 shadow-sm transition cursor-pointer self-end sm:self-auto"
+                                className="px-2.5 py-1 rounded bg-primary hover:bg-primary text-white font-semibold text-xs flex items-center justify-center gap-1 shadow-sm transition cursor-pointer self-end sm:self-auto"
                               >
                                 <Compass className="w-3 h-3" />
-                                <span>Kirim ke Rencana Beli</span>
+                                <span>Gunakan sebagai anggaran</span>
                               </button>
                             </div>
                           </div>
                         )}
                       </div>
                     ) : (
-                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 text-[11px] text-slate-500">
-                        Saham {stock.ticker} belum memiliki catatan nominal dividen rutin untuk disimulasikan.
+                      <div className="p-2.5 rounded-lg bg-inset border border-line text-xs text-muted">
+                        Simulasi belum tersedia karena tidak ada data dividen tahunan untuk {stock.ticker}.
                       </div>
                     )}
-                  </div>
-                </div>
+                </section>
+            </>
+          )}
+          <section id="tools" className="tile half space-y-4">
+              <div className="flex items-center justify-between border-b border-line pb-4">
+                <h3>Simulasi pembelian</h3>
+                <span className="font-mono text-xs text-muted">{stock?.ticker} {formatRupiah(stock?.price)}</span>
               </div>
-            )}
-          </div>
-
-          {/* KOLOM KANAN (5 COLS): FITUR RENCANA BELI (LANGSUNG TAMPIL DI UI) & RANKING SAHAM NON-GORENGAN */}
-          <div className="lg:col-span-5 space-y-4">
-
-            {/* TAB SELECTOR KANAN (MODE-DEPENDENT: 2 TABS) */}
-            <div className="grid grid-cols-2 p-1 bg-slate-200/80 rounded-xl text-[11px] font-bold shadow-inner">
-              <button
-                type="button"
-                onClick={() => setRightPanelTab('plan')}
-                className={`py-2 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                  rightPanelTab === 'plan'
-                    ? 'bg-white text-indigo-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Rencana Beli & Avg Down"
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span className="truncate">Rencana</span>
-              </button>
-
-              {tradeMode === 'invest' ? (
-                <button
-                  type="button"
-                  onClick={() => setRightPanelTab('ranking')}
-                  className={`py-2 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                    rightPanelTab === 'ranking'
-                      ? 'bg-white text-indigo-700 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Rank Saham Undervalued (Diskon Market Cap)"
-                >
-                  <Award className="w-3.5 h-3.5 text-amber-600" />
-                  <span className="truncate">Rank Diskon</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setRightPanelTab('daily')}
-                  className={`py-2 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                    rightPanelTab === 'daily'
-                      ? 'bg-white text-rose-700 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Pilihan Saham Menarik Hari Ini (Swing Trade)"
-                >
-                  <Flame className="w-3.5 h-3.5 text-rose-500" />
-                  <span className="truncate">Hari Ini ({dailyPicks.length})</span>
-                </button>
-              )}
-            </div>
-
-            {/* PANEL KANAN 1: RENCANA STRATEGI BELI & ALOKASI BUDGET + AVERAGE DOWN */}
-            {rightPanelTab === 'plan' && (
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700">
-                      <Compass className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">Rencana Strategi & Posisi</h3>
-                      <p className="text-xs text-slate-500">Saham: {stock?.ticker} (@ {formatRupiah(stock?.price)})</p>
-                    </div>
-                  </div>
-
-                  {/* Mode Switcher: Invest vs Swing */}
-                  <div className="flex items-center p-0.5 bg-slate-100 rounded-lg text-xs font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => handleTradeModeChange('invest')}
-                      className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1 ${
-                        tradeMode === 'invest'
-                          ? 'bg-white text-emerald-800 shadow-xs font-bold'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      <span>🌿 Invest</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTradeModeChange('swing')}
-                      className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1.5 ${
-                        tradeMode === 'swing'
-                          ? 'bg-amber-400 text-slate-950 shadow-xs font-bold'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      <Zap className={`w-3.5 h-3.5 ${tradeMode === 'swing' ? 'text-slate-950 fill-slate-950' : 'text-slate-600'}`} />
-                      <span>Swing Trade</span>
-                    </button>
-                  </div>
-                </div>
-
+              <p className="hint">Masukkan anggaran untuk melihat jumlah lot yang bisa dibeli. Jika sudah memiliki saham, hitung perubahan harga rata-rata setelah pembelian tambahan.</p>
                 {/* PILIHAN: SUDAH PUNYA BARANG ATAU BELUM? */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-800 block">
-                    Status Kepemilikan Saham Ini:
+                  <label className="text-xs font-semibold text-white block">
+                    Kepemilikan saham
                   </label>
-                  <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-lg text-xs font-semibold">
+                  <div className="grid grid-cols-2 p-1 bg-inset rounded-lg text-xs font-semibold">
                     <button
                       type="button"
                       onClick={() => setHasPosition(false)}
                       className={`py-2 rounded-md transition text-center cursor-pointer flex items-center justify-center gap-1.5 ${
                         !hasPosition
-                          ? 'bg-white text-indigo-700 shadow-sm'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-surface text-accent shadow-sm'
+                          : 'text-muted hover:text-white'
                       }`}
                     >
-                      <span>Belum Punya (Entry Baru)</span>
+                      <span>Belum punya</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setHasPosition(true)}
                       className={`py-2 rounded-md transition text-center cursor-pointer flex items-center justify-center gap-1.5 ${
                         hasPosition
-                          ? 'bg-white text-indigo-700 shadow-sm'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'bg-surface text-accent shadow-sm'
+                          : 'text-muted hover:text-white'
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5" />
-                      <span>Sudah Punya (Avg Down)</span>
+                      <span>Sudah punya</span>
                     </button>
                   </div>
                 </div>
@@ -2080,17 +1356,17 @@ export default function Home() {
                   <div className="space-y-3.5">
                     {/* Input Budget Modal */}
                     <div className="space-y-2 text-xs">
-                      <label className="font-semibold text-slate-700 block">
-                        Berapa Budget / Modal Anda untuk {stock?.ticker}? (IDR):
+                      <label className="font-semibold text-plain block">
+                        Anggaran pembelian {stock?.ticker}
                       </label>
                       <div className="relative">
-                        <span className="absolute left-3 top-2 font-mono font-bold text-slate-400">Rp</span>
-                        <input
+                        <span className="absolute left-3 top-2 font-mono font-semibold text-muted">Rp</span>
+                        <input inputMode="numeric" aria-label="Anggaran pembelian"
                           type="text"
                           value={budgetInput}
                           onChange={(e) => setBudgetInput(formatThousand(e.target.value))}
                           placeholder="Contoh: 10.000.000"
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg pl-10 pr-3 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500 text-sm"
+                          className="w-full bg-inset border border-line rounded-lg pl-10 pr-3 py-1.5 text-white font-semibold font-mono outline-none focus:border-line text-sm"
                         />
                       </div>
 
@@ -2102,140 +1378,134 @@ export default function Home() {
                               key={amt}
                               type="button"
                               onClick={() => setBudgetInput(formatThousand(amt))}
-                              className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-[11px] cursor-pointer"
+                              className="px-2 py-0.5 rounded bg-inset hover:bg-line text-plain font-medium text-xs cursor-pointer"
                             >
                               Rp {amt / 1000000} Juta
                             </button>
                           ))}
                         </div>
 
-                        {stock?.dividend?.annualRate && stock?.price && parseThousand(budgetInput) > 0 && (
-                          <span className="text-[10px] text-emerald-800 font-medium bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">
-                            💰 Potensi Dividen: ~{formatRupiah((parseThousand(budgetInput) / (stock.price * 100)) * (stock.dividend.annualRate * 100))}/thn
+                        {stock?.dividend?.annualRate && strategyResult && (
+                          <span className="text-xs text-positive font-medium bg-positive-soft px-2 py-0.5 rounded border border-positive-line">
+                            Estimasi dividen {formatRupiah((strategyMode === 'pyramid' ? strategyResult.pyramid.totalLots : strategyMode === 'dca' ? strategyResult.dca.totalLots : strategyResult.lumpSum.lots) * (stock.dividend.annualRate * 100))}/thn
                           </span>
                         )}
                       </div>
                     </div>
 
+                    {tradeMode !== 'swing' && stock && !stock.buyLimit && (
+                      <p className="text-xs text-plain">Batas beli belum dapat dihitung dari laba emiten ini.</p>
+                    )}
                     {strategyResult && (
                       <div className="space-y-3.5 text-xs">
                         {/* Saran All-In vs Cicil */}
-                        <div className={`p-3 rounded-xl border space-y-1 ${
+                        <div className={`p-3 rounded-lg border space-y-1 ${
                           strategyResult.valuationLevel === 'cheap'
-                            ? 'bg-emerald-50/50 border-emerald-200 text-emerald-900'
+                            ? 'bg-positive-soft/50 border-positive-line text-positive'
                             : strategyResult.valuationLevel === 'expensive'
-                            ? 'bg-rose-50/50 border-rose-200 text-rose-900'
-                            : 'bg-amber-50/50 border-amber-200 text-amber-900'
+                            ? 'bg-negative-soft/50 border-negative-line text-negative'
+                            : 'bg-warning-soft/50 border-warning-line text-warning'
                         }`}>
-                          <div className="flex items-center gap-1.5 font-bold text-[11px] uppercase tracking-wider">
+                          <div className="flex items-center gap-1.5 font-semibold text-xs uppercase tracking-wider">
                             {strategyResult.valuationLevel === 'cheap' ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-positive" />
                             ) : strategyResult.valuationLevel === 'expensive' ? (
-                              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+                              <ShieldAlert className="w-3.5 h-3.5 text-negative" />
                             ) : (
-                              <Info className="w-3.5 h-3.5 text-amber-600" />
+                              <Info className="w-3.5 h-3.5 text-warning" />
                             )}
-                            <span>Saran Money Management:</span>
+                            <span>Dasar simulasi</span>
                           </div>
-                          <p className="leading-relaxed text-[11px]">
+                          <p className="leading-relaxed text-xs">
                             {strategyResult.rationale}
                           </p>
                         </div>
 
                         {/* Selector Strategi */}
                         <div className="space-y-2">
-                          <span className="font-bold text-slate-800 text-[11px] block">Pilih Rencana Eksekusi Lot:</span>
-                          <div className="grid grid-cols-3 p-1 bg-slate-100 rounded-lg text-xs font-semibold text-center">
+                          <span className="font-semibold text-white text-xs block">Metode pembelian</span>
+                          <div className="grid grid-cols-3 p-1 bg-inset rounded-lg text-xs font-semibold text-center">
                             <button
                               type="button"
                               onClick={() => setStrategyMode('pyramid')}
                               className={`py-1.5 px-1 rounded-md transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                 strategyMode === 'pyramid'
-                                  ? 'bg-white text-indigo-700 shadow-sm font-bold'
-                                  : 'text-slate-500 hover:text-slate-900'
+                                  ? 'bg-surface text-accent shadow-sm font-semibold'
+                                  : 'text-muted hover:text-white'
                               }`}
                             >
-                              <span>Piramida</span>
-                              {strategyResult.valuationLevel === 'cheap' && (
-                                <span className="text-[9px] font-normal px-1 rounded bg-emerald-100 text-emerald-800">
-                                  Disarankan
-                                </span>
-                              )}
+                              <span>Bertahap</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setStrategyMode('dca')}
                               className={`py-1.5 px-1 rounded-md transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                 strategyMode === 'dca'
-                                  ? 'bg-white text-indigo-700 shadow-sm font-bold'
-                                  : 'text-slate-500 hover:text-slate-900'
+                                  ? 'bg-surface text-accent shadow-sm font-semibold'
+                                  : 'text-muted hover:text-white'
                               }`}
                             >
-                              <span>Cicil DCA</span>
-                              {strategyResult.valuationLevel !== 'cheap' && (
-                                <span className="text-[9px] font-normal px-1 rounded bg-amber-100 text-amber-800">
-                                  Disarankan
-                                </span>
-                              )}
+                              <span>Berkala (DCA)</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setStrategyMode('lumpsum')}
                               className={`py-1.5 px-1 rounded-md transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                 strategyMode === 'lumpsum'
-                                  ? 'bg-white text-indigo-700 shadow-sm font-bold'
-                                  : 'text-slate-500 hover:text-slate-900'
+                                  ? 'bg-surface text-accent shadow-sm font-semibold'
+                                  : 'text-muted hover:text-white'
                               }`}
                             >
-                              <span>All-In</span>
+                              <span>Sekaligus</span>
                             </button>
                           </div>
 
                           {/* Detail Eksekusi Piramida */}
                           {strategyMode === 'pyramid' && (
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                            <div className="p-3 rounded-lg bg-inset border border-line space-y-2 text-xs">
+                              <p className="text-muted">Alokasi 40% pada harga awal, 30% jika harga turun 4%, dan 30% jika turun 8%. Jumlah pembelian dibulatkan ke bawah ke lot penuh.</p>
                               <div className="space-y-1.5">
-                                <div className="p-2 rounded-lg bg-white border border-slate-200 flex items-center justify-between">
+                                <div className="p-2 rounded-lg bg-surface border border-line flex items-center justify-between">
                                   <div>
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 mr-1.5">Tahap 1 (40%)</span>
-                                    <span className="font-semibold text-slate-800">Sekarang @ {formatRupiah(strategyResult.pyramid.t1.price)}</span>
+                                    <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-positive-soft text-positive mr-1.5">Tahap 1 (40%)</span>
+                                    <span className="font-semibold text-white">Harga awal @ {formatRupiah(strategyResult.pyramid.t1.price)}</span>
                                   </div>
-                                  <span className="font-bold font-mono text-emerald-700">{strategyResult.pyramid.t1.lots} Lot</span>
+                                  <span className="font-semibold font-mono text-positive">{strategyResult.pyramid.t1.lots} Lot</span>
                                 </div>
 
-                                <div className="p-2 rounded-lg bg-white border border-slate-200 flex items-center justify-between">
+                                <div className="p-2 rounded-lg bg-surface border border-line flex items-center justify-between">
                                   <div>
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 mr-1.5">Tahap 2 (30%)</span>
-                                    <span className="font-semibold text-slate-800">Antre @ {formatRupiah(strategyResult.pyramid.t2.price)}</span>
+                                    <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-line text-plain mr-1.5">Tahap 2 (30%)</span>
+                                    <span className="font-semibold text-white">Antre @ {formatRupiah(strategyResult.pyramid.t2.price)}</span>
                                   </div>
-                                  <span className="font-bold font-mono text-slate-800">{strategyResult.pyramid.t2.lots} Lot</span>
+                                  <span className="font-semibold font-mono text-white">{strategyResult.pyramid.t2.lots} Lot</span>
                                 </div>
 
-                                <div className="p-2 rounded-lg bg-white border border-slate-200 flex items-center justify-between">
+                                <div className="p-2 rounded-lg bg-surface border border-line flex items-center justify-between">
                                   <div>
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 mr-1.5">Tahap 3 (30%)</span>
-                                    <span className="font-semibold text-slate-800">Cadangan @ {formatRupiah(strategyResult.pyramid.t3.price)}</span>
+                                    <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-line text-plain mr-1.5">Tahap 3 (30%)</span>
+                                    <span className="font-semibold text-white">Cadangan @ {formatRupiah(strategyResult.pyramid.t3.price)}</span>
                                   </div>
-                                  <span className="font-bold font-mono text-slate-800">{strategyResult.pyramid.t3.lots} Lot</span>
+                                  <span className="font-semibold font-mono text-white">{strategyResult.pyramid.t3.lots} Lot</span>
                                 </div>
                               </div>
 
-                              <div className="pt-2 border-t border-slate-200 grid grid-cols-2 gap-2 text-[11px]">
+                              <div className="pt-2 border-t border-line grid grid-cols-2 gap-2 text-xs">
                                 <div>
-                                  <span className="text-slate-500 block">Total Lot:</span>
-                                  <span className="font-bold text-slate-900 font-mono text-xs">{strategyResult.pyramid.totalLots} Lot</span>
+                                  <span className="text-muted block">Total Lot:</span>
+                                  <span className="font-semibold text-white font-mono text-xs">{strategyResult.pyramid.totalLots} Lot</span>
                                 </div>
                                 <div>
-                                  <span className="text-slate-500 block">Estimasi Avg:</span>
-                                  <span className="font-bold text-emerald-700 font-mono text-xs">~{formatRupiah(strategyResult.pyramid.blendedAvg)}</span>
+                                  <span className="text-muted block">Harga rata-rata</span>
+                                  <span className="font-semibold text-positive font-mono text-xs">~{formatRupiah(strategyResult.pyramid.blendedAvg)}</span>
                                 </div>
                                 <div>
-                                  <span className="text-slate-500 block">Total Modal:</span>
-                                  <span className="font-bold text-slate-900 font-mono text-xs">{formatRupiah(strategyResult.pyramid.totalCost)}</span>
+                                  <span className="text-muted block">Total Modal:</span>
+                                  <span className="font-semibold text-white font-mono text-xs">{formatRupiah(strategyResult.pyramid.totalCost)}</span>
                                 </div>
                                 <div>
-                                  <span className="text-slate-500 block">Sisa Tunai (Buffer):</span>
-                                  <span className="font-bold text-slate-600 font-mono text-xs">{formatRupiah(strategyResult.pyramid.remainingCash)}</span>
+                                  <span className="text-muted block">Sisa dana</span>
+                                  <span className="font-semibold text-plain font-mono text-xs">{formatRupiah(strategyResult.pyramid.remainingCash)}</span>
                                 </div>
                               </div>
                             </div>
@@ -2243,32 +1513,32 @@ export default function Home() {
 
                           {/* Detail DCA */}
                           {strategyMode === 'dca' && (
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
-                              <div className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-1.5">
+                            <div className="p-3 rounded-lg bg-inset border border-line space-y-2.5 text-xs">
+                              <div className="p-2.5 rounded-lg bg-surface border border-line space-y-1.5">
                                 <div className="flex justify-between items-center">
-                                  <span className="text-slate-600">Alokasi per Pembelian:</span>
-                                  <span className="font-bold font-mono text-indigo-700">{strategyResult.dca.lotsPerStage} Lot / tahap</span>
+                                  <span className="text-plain">Alokasi per Pembelian:</span>
+                                  <span className="font-semibold font-mono text-accent">{strategyResult.dca.lotsPerStage} Lot / tahap</span>
                                 </div>
                                 <div className="flex justify-between items-center">
-                                  <span className="text-slate-600">Budget per Periode:</span>
-                                  <span className="font-bold font-mono text-slate-800">{formatRupiah(strategyResult.dca.costPerStage)}</span>
+                                  <span className="text-plain">Budget per Periode:</span>
+                                  <span className="font-semibold font-mono text-white">{formatRupiah(strategyResult.dca.costPerStage)}</span>
                                 </div>
-                                <div className="flex justify-between items-center border-t border-slate-100 pt-1">
-                                  <span className="text-slate-600">Total Lot (3 Periode):</span>
-                                  <span className="font-extrabold font-mono text-slate-900">{strategyResult.dca.totalLots} Lot (~{formatRupiah(strategyResult.dca.totalCost)})</span>
+                                <div className="flex justify-between items-center border-t border-line pt-1">
+                                  <span className="text-plain">Total Lot (3 Periode):</span>
+                                  <span className="font-semibold font-mono text-white">{strategyResult.dca.totalLots} Lot (~{formatRupiah(strategyResult.dca.totalCost)})</span>
                                 </div>
                               </div>
 
-                              <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-950 space-y-1">
-                                <span className="font-bold flex items-center gap-1 text-amber-900">
-                                  <Info className="w-3.5 h-3.5 text-amber-600" />
+                              <div className="p-2.5 rounded-lg bg-warning-soft/70 border border-warning-line/80 text-xs text-warning space-y-1">
+                                <span className="font-semibold flex items-center gap-1 text-warning">
+                                  <Info className="w-3.5 h-3.5 text-warning" />
                                   Apa itu Strategi DCA?
                                 </span>
-                                <p className="leading-relaxed text-slate-600 text-[11px]">
-                                  <strong>DCA (Dollar-Cost Averaging)</strong> adalah strategi membagi budget modal Anda secara merata ke dalam beberapa periode waktu (misal: tiap bulan / tanggal gajian) tanpa memusingkan naik-turun harga harian.
+                                <p className="leading-relaxed text-plain text-xs">
+                                  Simulasi membagi anggaran menjadi tiga periode dengan harga per saham yang sama.
                                 </p>
-                                <p className="leading-relaxed text-slate-600 text-[11px]">
-                                  <strong>Keuntungan:</strong> Menghilangkan stres salah timing. Jika besok harga turun Anda mendapat lot lebih murah, jika besok harga naik Anda sudah punya barang yang floating profit.
+                                <p className="leading-relaxed text-plain text-xs">
+                                  Jumlah lot aktual bergantung pada harga saat pembelian.
                                 </p>
                               </div>
                             </div>
@@ -2276,27 +1546,23 @@ export default function Home() {
 
                           {/* Detail All-In */}
                           {strategyMode === 'lumpsum' && (
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                              <div className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-1.5">
+                            <div className="p-3 rounded-lg bg-inset border border-line space-y-2 text-xs">
+                              <div className="p-2.5 rounded-lg bg-surface border border-line space-y-1.5">
                                 <div className="flex justify-between items-center">
-                                  <span className="text-slate-600">Langsung Beli Hari Ini:</span>
-                                  <span className="font-extrabold font-mono text-indigo-700 text-sm">{strategyResult.lumpSum.lots} Lot</span>
+                                  <span className="text-plain">Jumlah lot</span>
+                                  <span className="font-semibold font-mono text-accent text-sm">{strategyResult.lumpSum.lots} Lot</span>
                                 </div>
                                 <div className="flex justify-between items-center">
-                                  <span className="text-slate-600">Total Dana Terpakai:</span>
-                                  <span className="font-bold font-mono text-slate-900">{formatRupiah(strategyResult.lumpSum.cost)}</span>
+                                  <span className="text-plain">Total Dana Terpakai:</span>
+                                  <span className="font-semibold font-mono text-white">{formatRupiah(strategyResult.lumpSum.cost)}</span>
                                 </div>
-                                <div className="flex justify-between items-center border-t border-slate-100 pt-1">
-                                  <span className="text-slate-600">Sisa Uang Tunai:</span>
-                                  <span className="font-bold font-mono text-slate-600">{formatRupiah(strategyResult.lumpSum.remainingCash)}</span>
+                                <div className="flex justify-between items-center border-t border-line pt-1">
+                                  <span className="text-plain">Sisa Uang Tunai:</span>
+                                  <span className="font-semibold font-mono text-plain">{formatRupiah(strategyResult.lumpSum.remainingCash)}</span>
                                 </div>
                               </div>
 
-                              {strategyResult.lumpSum.isRisky && (
-                                <p className="text-[11px] text-rose-700 bg-rose-50 p-2 rounded border border-rose-200 leading-relaxed">
-                                  ⚠️ Saham tidak sedang diskon besar. All-in berisiko tinggi jika besok harga saham pullback.
-                                </p>
-                              )}
+                              <p className="text-xs text-muted">Seluruh lot dibeli pada satu harga. Sisa dana belum cukup untuk membeli satu lot lagi.</p>
                             </div>
                           )}
                           {/* FITUR 2: TARGET PROFIT & STOP LOSS (RISK MANAGEMENT) */}
@@ -2312,7 +1578,8 @@ export default function Home() {
                             const entryPrice =
                               strategyMode === 'pyramid'
                                 ? strategyResult.pyramid.blendedAvg
-                                : stock?.price || 0;
+                                : strategyResult.entryPrice;
+                            if (!plannedLots || !entryPrice) return <p>Anggaran belum cukup untuk pembagian lot ini.</p>;
 
                             const isSwing = tradeMode === 'swing' && !!strategyResult.swingTrade;
                             const tp1Price = isSwing ? strategyResult.swingTrade!.tp1.targetPrice : strategyResult.takeProfit.tp1.targetPrice;
@@ -2321,9 +1588,9 @@ export default function Home() {
                               ? strategyResult.swingTrade!.sl.slPrice
                               : (strategyResult.stopLoss?.slPrice || Math.round(entryPrice * 0.92));
 
-                            const tp1GainPct = isSwing ? strategyResult.swingTrade!.tp1.gainPercent : strategyResult.takeProfit.tp1.gainPercent;
-                            const tp2GainPct = isSwing ? strategyResult.swingTrade!.tp2.gainPercent : strategyResult.takeProfit.tp2.gainPercent;
-                            const slLossPct = isSwing ? strategyResult.swingTrade!.sl.lossPercent : (strategyResult.stopLoss?.lossPercent || 8);
+                            const tp1GainPct = ((tp1Price / entryPrice - 1) * 100).toFixed(1);
+                            const tp2GainPct = ((tp2Price / entryPrice - 1) * 100).toFixed(1);
+                            const slLossPct = ((slPrice / entryPrice - 1) * 100).toLocaleString('id-ID', { maximumFractionDigits: 1 });
 
                             // Porsi jual bertahap: TP1 jual 50%, TP2 jual 50%
                             const halfLots = Math.max(1, Math.floor(plannedLots * 0.5));
@@ -2332,27 +1599,27 @@ export default function Home() {
                             const slLoss = Math.abs(entryPrice - slPrice) * (plannedLots * 100);
 
                             return (
-                              <div className={`p-3.5 rounded-xl border space-y-2.5 text-xs transition-colors ${
-                                isSwing ? 'bg-amber-50/40 border-amber-300' : 'bg-indigo-50/50 border-indigo-200'
+                              <div className={`p-3.5 rounded-lg border space-y-2.5 text-xs transition-colors ${
+                                isSwing ? 'bg-warning-soft/40 border-warning-line' : 'bg-accent-soft/50 border-accent-line'
                               }`}>
                                 <div className={`flex items-center justify-between pb-1.5 border-b ${
-                                  isSwing ? 'border-amber-200' : 'border-indigo-200/60'
+                                  isSwing ? 'border-warning-line' : 'border-accent-line/60'
                                 }`}>
-                                  <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[11px]">
+                                  <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-xs">
                                     {isSwing ? (
                                       <>
-                                        <Zap className="w-3.5 h-3.5 text-amber-600" />
-                                        <span className="text-amber-950">Rencana Exit Swing (RR {strategyResult.swingTrade?.rrRatio}):</span>
+                                        <Zap className="w-3.5 h-3.5 text-warning" />
+                                        <span className="text-warning">Rencana Exit Swing (RR {strategyResult.swingTrade?.rrRatio}):</span>
                                       </>
                                     ) : (
                                       <>
-                                        <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                                        <span className="text-indigo-950">Rencana Jual & Stop Loss:</span>
+                                        <Sparkles className="w-3.5 h-3.5 text-accent" />
+                                        <span className="text-accent">Simulasi penjualan</span>
                                       </>
                                     )}
                                   </div>
-                                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
-                                    isSwing ? 'text-amber-800 bg-amber-100' : 'text-indigo-700 bg-indigo-100'
+                                  <span className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                                    isSwing ? 'text-warning bg-warning-soft' : 'text-accent bg-accent-soft'
                                   }`}>
                                     Basis: {plannedLots} Lot {strategyMode === 'pyramid' ? '(Avg ~' + formatRupiah(entryPrice) + ')' : ''}
                                   </span>
@@ -2360,78 +1627,76 @@ export default function Home() {
 
                                 <div className="space-y-2">
                                   {/* TP 1 */}
-                                  <div className="p-2.5 rounded-lg bg-white border border-slate-200/80 flex items-center justify-between shadow-xs">
+                                  <div className="p-2.5 rounded-lg bg-surface border border-line/80 flex items-center justify-between shadow-xs">
                                     <div className="space-y-0.5">
                                       <div className="flex items-center gap-1.5">
-                                        <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                                        <strong className="text-slate-800 text-xs">
+                                        <span className="w-2 h-2 rounded-full bg-positive"></span>
+                                        <strong className="text-white text-xs">
                                           {isSwing ? 'TP 1 (Area Resistance):' : 'TP 1:'} {formatRupiah(tp1Price)}
                                         </strong>
-                                        <span className="text-[10px] font-bold text-emerald-700 font-mono">
-                                          (+{tp1GainPct}%)
+                                        <span className="text-xs font-semibold text-positive font-mono">
+                                          ({Number(tp1GainPct) >= 0 ? '+' : ''}{tp1GainPct}%)
                                         </span>
                                       </div>
-                                      <p className="text-[10px] text-slate-500">
+                                      <p className="text-xs text-muted">
                                         {isSwing
                                           ? `Amankan profit 50% (${halfLots} lot) saat sentuh resistance terdekat`
                                           : `Jual 50% (${halfLots} lot) saat harga kembali wajar`}
                                       </p>
                                     </div>
                                     <div className="text-right">
-                                      <span className="text-[10px] text-slate-400 block">Estimasi Cuan:</span>
-                                      <span className="font-bold font-mono text-emerald-700 text-xs">
-                                        +{formatRupiah(tp1Profit)}
+                                      <span className="text-xs text-muted block">Estimasi hasil</span>
+                                      <span className="font-semibold font-mono text-positive text-xs">
+                                        {tp1Profit >= 0 ? '+' : ''}{formatRupiah(tp1Profit)}
                                       </span>
                                     </div>
                                   </div>
 
                                   {/* TP 2 */}
-                                  <div className="p-2.5 rounded-lg bg-white border border-slate-200/80 flex items-center justify-between shadow-xs">
+                                  <div className="p-2.5 rounded-lg bg-surface border border-line/80 flex items-center justify-between shadow-xs">
                                     <div className="space-y-0.5">
                                       <div className="flex items-center gap-1.5">
-                                        <span className={`w-2 h-2 rounded-full ${isSwing ? 'bg-amber-500' : 'bg-indigo-500'}`}></span>
-                                        <strong className="text-slate-800 text-xs">
+                                        <span className={`w-2 h-2 rounded-full ${isSwing ? 'bg-warning' : 'bg-accent'}`}></span>
+                                        <strong className="text-white text-xs">
                                           {isSwing ? 'TP 2 (Breakout Rally):' : 'TP 2:'} {formatRupiah(tp2Price)}
                                         </strong>
-                                        <span className={`text-[10px] font-bold font-mono ${isSwing ? 'text-amber-700' : 'text-indigo-700'}`}>
-                                          (+{tp2GainPct}%)
+                                        <span className={`text-xs font-semibold font-mono ${isSwing ? 'text-warning' : 'text-accent'}`}>
+                                          ({Number(tp2GainPct) >= 0 ? '+' : ''}{tp2GainPct}%)
                                         </span>
                                       </div>
-                                      <p className="text-[10px] text-slate-500">
+                                      <p className="text-xs text-muted">
                                         {isSwing
                                           ? `Trailing sisa 50% (${plannedLots - halfLots} lot) jika breakout lanjut`
-                                          : `Jual sisa 50% (${plannedLots - halfLots} lot) saat euforia (+1 SD)`}
+                                          : `Jual sisa 50% (${plannedLots - halfLots} lot) pada skenario imbal hasil 10%`}
                                       </p>
                                     </div>
                                     <div className="text-right">
-                                      <span className="text-[10px] text-slate-400 block">Estimasi Cuan:</span>
-                                      <span className={`font-bold font-mono text-xs ${isSwing ? 'text-amber-700' : 'text-indigo-700'}`}>
-                                        +{formatRupiah(tp2Profit)}
+                                      <span className="text-xs text-muted block">Estimasi hasil</span>
+                                      <span className={`font-semibold font-mono text-xs ${isSwing ? 'text-warning' : 'text-accent'}`}>
+                                        {tp2Profit >= 0 ? '+' : ''}{formatRupiah(tp2Profit)}
                                       </span>
                                     </div>
                                   </div>
 
                                   {/* STOP LOSS (SL) */}
-                                  <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 flex items-center justify-between">
+                                  <div className="p-2.5 rounded-lg bg-negative-soft/70 border border-negative-line flex items-center justify-between">
                                     <div className="space-y-0.5">
                                       <div className="flex items-center gap-1.5">
-                                        <span className="w-2 h-2 rounded-full bg-rose-500"></span>
-                                        <strong className="text-slate-900 text-xs">
+                                        <span className="w-2 h-2 rounded-full bg-negative"></span>
+                                        <strong className="text-white text-xs">
                                           {isSwing ? 'Cut Loss Ketat (SL):' : 'Stop Loss (SL):'} {formatRupiah(slPrice)}
                                         </strong>
-                                        <span className="text-[10px] font-bold text-rose-700 font-mono">
-                                          (-{slLossPct}%)
+                                        <span className="text-xs font-semibold text-negative font-mono">
+                                          ({slLossPct}%)
                                         </span>
                                       </div>
-                                      <p className="text-[10px] text-slate-500">
-                                        {isSwing
-                                          ? `Disiplin cut loss jika breakdown support teknikal 20D (${formatRupiah(stock?.technicals?.support || slPrice)})`
-                                          : 'Cut loss disiplin jika breakdown support / fundamental drop'}
+                                      <p className="text-xs text-muted">
+                                        Estimasi hasil jika semua {plannedLots} lot dijual pada harga ini.
                                       </p>
                                     </div>
                                     <div className="text-right">
-                                      <span className="text-[10px] text-rose-500 block">Batas Risiko:</span>
-                                      <span className="font-bold font-mono text-rose-700 text-xs">
+                                      <span className="text-xs text-negative block">Batas Risiko:</span>
+                                      <span className="font-semibold font-mono text-negative text-xs">
                                         -{formatRupiah(slLoss)}
                                       </span>
                                     </div>
@@ -2450,29 +1715,29 @@ export default function Home() {
                 {hasPosition && (
                   <div className="space-y-3.5">
                     {/* Input Kepemilikan Saat Ini */}
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                      <span className="font-bold text-slate-800 text-[11px] block uppercase tracking-wide">
-                        Portofolio Anda Saat Ini:
+                    <div className="p-3 rounded-lg bg-inset border border-line space-y-2 text-xs">
+                      <span className="font-semibold text-white text-xs block uppercase tracking-wide">
+                        Posisi saat ini
                       </span>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="text-slate-600 block mb-1 font-medium">Lot Dimiliki:</label>
-                          <input
+                          <label className="text-plain block mb-1 font-medium">Jumlah lot</label>
+                        <input inputMode="numeric" aria-label="Jumlah lot saat ini"
                             type="text"
                             value={currentLotsInput}
                             onChange={(e) => setCurrentLotsInput(formatThousand(e.target.value))}
                             placeholder="Contoh: 50"
-                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500"
+                            className="w-full bg-surface border border-line rounded-lg px-2.5 py-1.5 text-white font-semibold font-mono outline-none focus:border-line"
                           />
                         </div>
                         <div>
-                          <label className="text-slate-600 block mb-1 font-medium">Harga Avg Anda (Rp):</label>
-                          <input
+                          <label className="text-plain block mb-1 font-medium">Harga rata-rata (Rp)</label>
+                        <input inputMode="numeric" aria-label="Harga rata-rata per saham"
                             type="text"
                             value={currentAvgPriceInput}
                             onChange={(e) => setCurrentAvgPriceInput(formatThousand(e.target.value))}
                             placeholder="Contoh: 5.500"
-                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500"
+                            className="w-full bg-surface border border-line rounded-lg px-2.5 py-1.5 text-white font-semibold font-mono outline-none focus:border-line"
                           />
                         </div>
                       </div>
@@ -2486,12 +1751,12 @@ export default function Home() {
                           const floatingPct = ((curPrice - myAvg) / myAvg) * 100;
                           const isLoss = floatingPct < 0;
                           return (
-                            <div className={`p-2 rounded-lg border text-[11px] flex items-center justify-between ${
-                              isLoss ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            <div className={`p-2 rounded-lg border text-xs flex items-center justify-between ${
+                              isLoss ? 'bg-negative-soft border-negative-line text-negative' : 'bg-positive-soft border-positive-line text-positive'
                             }`}>
-                              <span>Status Floating:</span>
-                              <span className="font-bold font-mono">
-                                {isLoss ? 'Nyangkut / Minus' : 'Profit'} {floatingPct.toFixed(1)}% ({formatRupiah(curPrice - myAvg)} / lbr)
+                              <span>Hasil posisi</span>
+                              <span className="font-semibold font-mono">
+                                {isLoss ? 'Rugi' : 'Profit'} {floatingPct.toFixed(1)}% ({formatRupiah(curPrice - myAvg)} / lbr)
                               </span>
                             </div>
                           );
@@ -2500,111 +1765,37 @@ export default function Home() {
                       })()}
                     </div>
 
-                    {/* Rekomendasi Taktik & Strategi Avg Down Konkret */}
-                    {evalResult && (() => {
-                      const curPrice = stock?.price || 0;
-                      const myAvg = parseThousand(currentAvgPriceInput);
-                      const myLots = parseThousand(currentLotsInput);
-                      const isMinus = myAvg > 0 && curPrice < myAvg;
-                      const minusPct = myAvg > 0 ? ((myAvg - curPrice) / myAvg) * 100 : 0;
-
-                      return (
-                        <div className="space-y-2.5">
-                          {/* Card Rekomendasi Aksi */}
-                          <div className={`p-3 rounded-xl border space-y-2 text-xs ${
-                            evalResult.level === 'cheap'
-                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
-                              : evalResult.level === 'expensive'
-                              ? 'bg-rose-50/70 border-rose-200 text-rose-950'
-                              : 'bg-amber-50/70 border-amber-200 text-amber-950'
-                          }`}>
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                                {evalResult.level === 'cheap' ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : evalResult.level === 'expensive' ? (
-                                  <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
-                                ) : (
-                                  <Info className="w-3.5 h-3.5 text-amber-600" />
-                                )}
-                                Rekomendasi Tindakan:
-                              </span>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                evalResult.level === 'cheap'
-                                  ? 'bg-emerald-200/60 text-emerald-800'
-                                  : evalResult.level === 'expensive'
-                                  ? 'bg-rose-200/60 text-rose-800'
-                                  : 'bg-amber-200/60 text-amber-800'
-                              }`}>
-                                {evalResult.level === 'cheap' ? '🟢 SANGAT LAYAK AVG DOWN' : evalResult.level === 'expensive' ? '🔴 JANGAN AVG DOWN SEKARANG' : '🟡 CICIL HATI-HATI'}
-                              </span>
-                            </div>
-
-                            <p className="leading-relaxed text-[11px]">
-                              {evalResult.level === 'cheap'
-                                ? `Saham ${stock?.ticker} sedang terdiskon (${evalResult.marginOfSafety?.toFixed(1)}% di bawah harga wajar). Valuasi murah memberikan bantalan margin of safety tinggi.`
-                                : evalResult.level === 'expensive'
-                                ? `Saham ${stock?.ticker} masih di atas harga wajar historisnya. Avg down saat valuasi mahal berisiko "menangkap pisau jatuh" jika harga terus terkoreksi.`
-                                : `Saham ${stock?.ticker} berada di sekitar harga wajar historisnya. Hindari all-in avg down, prioritaskan cicil terukur.`}
-                            </p>
-
-                            {/* Taktik Eksekusi Konkret */}
-                            <div className="pt-2 border-t border-slate-200/60 space-y-1.5 text-[11px]">
-                              <span className="font-bold block text-slate-800">Panduan Eksekusi:</span>
-                              {evalResult.level === 'cheap' ? (
-                                <ul className="space-y-1 list-disc list-inside text-slate-700">
-                                  <li><strong>Golden Window:</strong> Manfaatkan diskon ini dengan menyerap setidaknya <strong>1x s/d 1.5x dari lot lama</strong> ({myLots > 0 ? `+${myLots} s/d +${Math.round(myLots * 1.5)} Lot` : '+lot seimbang'}) agar avg langsung terpangkas signifikan mendekati harga pasar.</li>
-                                  <li>Jika modal terbatas, gunakan <strong>Piramida Beli</strong>: 50% beli sekarang @ {formatRupiah(curPrice)}, 50% cadangkan jika bandar masih menekan ke bawah.</li>
-                                </ul>
-                              ) : evalResult.level === 'expensive' ? (
-                                <ul className="space-y-1 list-disc list-inside text-slate-700">
-                                  <li><strong>Wait & See:</strong> Simpan peluru tunai Anda. Tunggu harga saham terkoreksi mendekati harga wajar ({formatRupiah(evalResult.fairPrice)}) sebelum menambah muatan.</li>
-                                  <li>Jika floating loss melebihi toleransi risiko (-10% ke atas) dan prospek kinerja memburuk, pertimbangkan <strong>Cut Loss parsial</strong> daripada memaksakan avg down.</li>
-                                </ul>
-                              ) : (
-                                <ul className="space-y-1 list-disc list-inside text-slate-700">
-                                  <li>Beli bertahap dengan porsi kecil (20%-30% dari kapasitas modal).</li>
-                                  <li>Jangan avg down tiap turun 1-2%. Terapkan aturan <strong>minimum jarak koreksi -7% s/d -10%</strong> antar pembelian agar tidak cepat kehabisan peluru.</li>
-                                </ul>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Rule of Thumb Box */}
-                          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
-                            <Compass className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
-                            <div>
-                              <strong className="text-slate-800">Prinsip Emas Avg Down:</strong> Hanya lakukan avg down pada saham berfundamental sehat & valuasi murah. Jangan pernah avg down saham gorengan atau emiten yang labanya terus anjlok.
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })()}
+                    {evalResult && (
+                      <div className="rounded-lg border border-line p-3 text-xs text-plain">
+                        <strong className="block text-white mb-1">{evalResult.title}</strong>
+                        {evalResult.explanation} {evalResult.actionHint}
+                      </div>
+                    )}
 
                     {/* Mode Avg Down: Target Avg vs Beli Lot */}
                     <div className="space-y-2">
-                      <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-lg text-xs font-semibold">
+                      <div className="grid grid-cols-2 p-1 bg-inset rounded-lg text-xs font-semibold">
                         <button
                           type="button"
                           onClick={() => setAvgDownTab('target')}
                           className={`py-1.5 rounded-md transition text-center cursor-pointer ${
                             avgDownTab === 'target'
-                              ? 'bg-white text-indigo-700 shadow-sm'
-                              : 'text-slate-500 hover:text-slate-900'
+                              ? 'bg-surface text-accent shadow-sm'
+                              : 'text-muted hover:text-white'
                           }`}
                         >
-                          1. Target Harga Avg
+                          Target rata-rata
                         </button>
                         <button
                           type="button"
                           onClick={() => setAvgDownTab('simulate')}
                           className={`py-1.5 rounded-md transition text-center cursor-pointer ${
                             avgDownTab === 'simulate'
-                              ? 'bg-white text-indigo-700 shadow-sm'
-                              : 'text-slate-500 hover:text-slate-900'
+                              ? 'bg-surface text-accent shadow-sm'
+                              : 'text-muted hover:text-white'
                           }`}
                         >
-                          2. Simulasi Tambah Lot
+                          Tambah lot
                         </button>
                       </div>
 
@@ -2613,44 +1804,44 @@ export default function Home() {
                         <div className="space-y-3 text-xs">
                           <div>
                             <div className="flex justify-between items-baseline mb-1">
-                              <label className="font-semibold text-slate-700">Mau Harga Avg Turun Jadi Berapa? (Rp):</label>
-                              <span className="text-[11px] text-slate-400">Harga Pasar: {formatRupiah(stock?.price)}</span>
+                              <label className="font-semibold text-plain">Target rata-rata (Rp)</label>
+                              <span className="text-xs text-muted">Harga Pasar: {formatRupiah(stock?.price)}</span>
                             </div>
-                            <input
+                        <input inputMode="numeric" aria-label="Target harga rata-rata"
                               type="text"
                               value={targetAvgPriceInput}
                               onChange={(e) => setTargetAvgPriceInput(formatThousand(e.target.value))}
                               placeholder="Contoh: 5.100"
-                              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500"
+                              className="w-full bg-inset border border-line rounded-lg px-3 py-1.5 text-white font-semibold font-mono outline-none focus:border-line"
                             />
                           </div>
 
                           {avgDownResult && avgDownResult.possible ? (
-                            <div className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-2">
-                              <div className="text-[11px] text-indigo-900 font-semibold uppercase tracking-wide">
+                            <div className="p-3.5 rounded-lg bg-accent-soft/50 border border-accent-line space-y-2">
+                              <div className="text-xs text-accent font-semibold uppercase tracking-wide">
                                 Kebutuhan Dana & Lot:
                               </div>
-                              <div className="flex justify-between items-baseline border-b border-indigo-200/60 pb-1.5">
-                                <span className="text-slate-600">Perlu Beli Tambahan:</span>
-                                <span className="text-sm font-extrabold text-indigo-700 font-mono">
+                              <div className="flex justify-between items-baseline border-b border-accent-line/60 pb-1.5">
+                                <span className="text-plain">Perlu Beli Tambahan:</span>
+                                <span className="text-sm font-semibold text-accent font-mono">
                                   +{avgDownResult.additionalLotsNeeded.toLocaleString('id-ID')} Lot
                                 </span>
                               </div>
-                              <div className="flex justify-between items-baseline border-b border-indigo-200/60 pb-1.5">
-                                <span className="text-slate-600">Modal Tambahan Diperlukan:</span>
-                                <span className="text-sm font-extrabold text-slate-900 font-mono">
+                              <div className="flex justify-between items-baseline border-b border-accent-line/60 pb-1.5">
+                                <span className="text-plain">Modal Tambahan Diperlukan:</span>
+                                <span className="text-sm font-semibold text-white font-mono">
                                   {formatRupiah(avgDownResult.capitalNeeded)}
                                 </span>
                               </div>
-                              <div className="flex justify-between items-baseline pt-0.5 text-[11px]">
-                                <span className="text-slate-600">Total Lot Nanti:</span>
-                                <span className="font-bold text-slate-800 font-mono">
+                              <div className="flex justify-between items-baseline pt-0.5 text-xs">
+                                <span className="text-plain">Total Lot Nanti:</span>
+                                <span className="font-semibold text-white font-mono">
                                   {avgDownResult.newTotalLots.toLocaleString('id-ID')} Lot (~{formatRupiah(avgDownResult.actualNewAvg)})
                                 </span>
                               </div>
                             </div>
                           ) : (
-                            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] leading-relaxed">
+                            <div className="p-2.5 rounded-lg bg-negative-soft border border-negative-line text-negative text-xs leading-relaxed">
                               {avgDownResult?.message || 'Masukkan target avg yang valid.'}
                             </div>
                           )}
@@ -2662,15 +1853,15 @@ export default function Home() {
                         <div className="space-y-3 text-xs">
                           <div>
                             <div className="flex justify-between items-baseline mb-1">
-                              <label className="font-semibold text-slate-700">Jika Beli Tambahan Sebanyak (Lot):</label>
-                              <span className="text-[11px] text-slate-400">@ {formatRupiah(stock?.price)}</span>
+                              <label className="font-semibold text-plain">Tambahan lot</label>
+                              <span className="text-xs text-muted">@ {formatRupiah(stock?.price)}</span>
                             </div>
-                            <input
+                        <input inputMode="numeric" aria-label="Jumlah lot tambahan"
                               type="text"
                               value={simBuyLotsInput}
                               onChange={(e) => setSimBuyLotsInput(formatThousand(e.target.value))}
                               placeholder="Contoh: 25"
-                              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500"
+                              className="w-full bg-inset border border-line rounded-lg px-3 py-1.5 text-white font-semibold font-mono outline-none focus:border-line"
                             />
 
                             {/* Preset Quick Chips */}
@@ -2680,7 +1871,7 @@ export default function Home() {
                                   key={amt}
                                   type="button"
                                   onClick={() => setSimBuyLotsInput(formatThousand(amt))}
-                                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-[10px] cursor-pointer"
+                                  className="px-2 py-0.5 rounded bg-inset hover:bg-line text-plain font-medium text-xs cursor-pointer"
                                 >
                                   +{amt} Lot
                                 </button>
@@ -2689,36 +1880,36 @@ export default function Home() {
                           </div>
 
                           {simAvgResult ? (
-                            <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-2">
-                              <div className="text-[11px] text-emerald-900 font-semibold uppercase tracking-wide">
-                                Hasil Simulasi Avg Baru:
+                            <div className="p-3.5 rounded-lg bg-positive-soft/50 border border-positive-line space-y-2">
+                              <div className="text-xs text-positive font-semibold uppercase tracking-wide">
+                                Hasil simulasi
                               </div>
-                              <div className="flex justify-between items-baseline border-b border-emerald-200/60 pb-1.5">
-                                <span className="text-slate-600">Modal Diperlukan:</span>
-                                <span className="font-bold text-slate-900 font-mono">
+                              <div className="flex justify-between items-baseline border-b border-positive-line/60 pb-1.5">
+                                <span className="text-plain">Modal Diperlukan:</span>
+                                <span className="font-semibold text-white font-mono">
                                   {formatRupiah(simAvgResult.newBuyCost)}
                                 </span>
                               </div>
-                              <div className="flex justify-between items-baseline border-b border-emerald-200/60 pb-1.5">
-                                <span className="text-slate-600">Total Kepemilikan:</span>
-                                <span className="font-bold text-slate-800 font-mono">
+                              <div className="flex justify-between items-baseline border-b border-positive-line/60 pb-1.5">
+                                <span className="text-plain">Total Kepemilikan:</span>
+                                <span className="font-semibold text-white font-mono">
                                   {simAvgResult.combinedTotalLots.toLocaleString('id-ID')} Lot
                                 </span>
                               </div>
                               <div className="flex justify-between items-baseline pt-0.5">
                                 <div>
-                                  <span className="text-slate-700 font-bold block">Avg Baru:</span>
-                                  <span className="text-[10px] text-emerald-700 font-medium">
+                                  <span className="text-plain font-semibold block">Rata-rata baru</span>
+                                  <span className="text-xs text-positive font-medium">
                                     Turun Rp {simAvgResult.avgReduction.toLocaleString('id-ID')} ({simAvgResult.reductionPercent.toFixed(1)}%)
                                   </span>
                                 </div>
-                                <span className="text-base font-black text-emerald-700 font-mono">
+                                <span className="text-base font-black text-positive font-mono">
                                   {formatRupiah(simAvgResult.resultingAvgPrice)}
                                 </span>
                               </div>
                             </div>
                           ) : (
-                            <div className="p-2.5 rounded-lg bg-slate-50 text-slate-500 text-[11px]">
+                            <div className="p-2.5 rounded-lg bg-inset text-muted text-xs">
                               Masukkan jumlah lot tambahan untuk melihat simulasi.
                             </div>
                           )}
@@ -2750,23 +1941,23 @@ export default function Home() {
                         const slPctFromAvg = ((slPrice - myAvg) / myAvg) * 100;
 
                         return (
-                          <div className={`pt-3 border-t border-slate-200 space-y-2.5`}>
+                          <div className={`pt-3 border-t border-line space-y-2.5`}>
                             <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[11px]">
+                              <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-xs">
                                 {isSwing ? (
                                   <>
-                                    <Zap className="w-3.5 h-3.5 text-amber-600" />
-                                    <span className="text-amber-950">Rencana Exit Swing (RR {strategyResult.swingTrade?.rrRatio}):</span>
+                                    <Zap className="w-3.5 h-3.5 text-warning" />
+                                    <span className="text-warning">Rencana Exit Swing (RR {strategyResult.swingTrade?.rrRatio}):</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                                    <span className="text-indigo-950">Rencana Exit (TP & SL) dari Avg Anda:</span>
+                                    <Sparkles className="w-3.5 h-3.5 text-accent" />
+                                    <span className="text-accent">Hasil penjualan dari harga rata-rata</span>
                                   </>
                                 )}
                               </div>
-                              <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
-                                isSwing ? 'text-amber-800 bg-amber-100' : 'text-indigo-700 bg-indigo-100'
+                              <span className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                                isSwing ? 'text-warning bg-warning-soft' : 'text-accent bg-accent-soft'
                               }`}>
                                 Basis: {myLots} Lot @ {formatRupiah(myAvg)}
                               </span>
@@ -2774,78 +1965,78 @@ export default function Home() {
 
                             <div className="space-y-2">
                               {/* TP 1 */}
-                              <div className="p-2.5 rounded-lg bg-white border border-slate-200/80 flex items-center justify-between shadow-xs">
+                              <div className="p-2.5 rounded-lg bg-surface border border-line/80 flex items-center justify-between shadow-xs">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                                    <strong className="text-slate-800 text-xs">
+                                    <span className="w-2 h-2 rounded-full bg-positive"></span>
+                                    <strong className="text-white text-xs">
                                       {isSwing ? 'TP 1 (Area Resistance):' : 'TP 1:'} {formatRupiah(tp1Price)}
                                     </strong>
-                                    <span className={`text-[10px] font-bold font-mono ${tp1PctFromAvg >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                      ({tp1PctFromAvg >= 0 ? '+' : ''}{tp1PctFromAvg.toFixed(1)}% dari Avg)
+                                    <span className={`text-xs font-semibold font-mono ${tp1PctFromAvg >= 0 ? 'text-positive' : 'text-negative'}`}>
+                                      ({tp1PctFromAvg >= 0 ? '+' : ''}{tp1PctFromAvg.toFixed(1)}% dari rata-rata)
                                     </span>
                                   </div>
-                                  <p className="text-[10px] text-slate-500">
+                                  <p className="text-xs text-muted">
                                     {isSwing
                                       ? `Jual 50% (${halfLots} lot) saat mendekati resistance`
                                       : `Jual 50% (${halfLots} lot) saat harga wajar tercapai`}
                                   </p>
                                 </div>
                                 <div className="text-right">
-                                  <span className="text-[10px] text-slate-400 block">Hasil di Portofolio:</span>
-                                  <span className={`font-bold font-mono text-xs ${tp1GainTotal >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                  <span className="text-xs text-muted block">Hasil di Portofolio:</span>
+                                  <span className={`font-semibold font-mono text-xs ${tp1GainTotal >= 0 ? 'text-positive' : 'text-negative'}`}>
                                     {tp1GainTotal >= 0 ? '+' : ''}{formatRupiah(tp1GainTotal)}
                                   </span>
                                 </div>
                               </div>
 
                               {/* TP 2 */}
-                              <div className="p-2.5 rounded-lg bg-white border border-slate-200/80 flex items-center justify-between shadow-xs">
+                              <div className="p-2.5 rounded-lg bg-surface border border-line/80 flex items-center justify-between shadow-xs">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center gap-1.5">
-                                    <span className={`w-2 h-2 rounded-full ${isSwing ? 'bg-amber-500' : 'bg-indigo-500'}`}></span>
-                                    <strong className="text-slate-800 text-xs">
+                                    <span className={`w-2 h-2 rounded-full ${isSwing ? 'bg-warning' : 'bg-accent'}`}></span>
+                                    <strong className="text-white text-xs">
                                       {isSwing ? 'TP 2 (Breakout Rally):' : 'TP 2:'} {formatRupiah(tp2Price)}
                                     </strong>
-                                    <span className={`text-[10px] font-bold font-mono ${tp2PctFromAvg >= 0 ? 'text-indigo-700' : 'text-rose-700'}`}>
-                                      ({tp2PctFromAvg >= 0 ? '+' : ''}{tp2PctFromAvg.toFixed(1)}% dari Avg)
+                                    <span className={`text-xs font-semibold font-mono ${tp2PctFromAvg >= 0 ? 'text-accent' : 'text-negative'}`}>
+                                      ({tp2PctFromAvg >= 0 ? '+' : ''}{tp2PctFromAvg.toFixed(1)}% dari rata-rata)
                                     </span>
                                   </div>
-                                  <p className="text-[10px] text-slate-500">
+                                  <p className="text-xs text-muted">
                                     {isSwing
                                       ? `Trailing profit sisa 50% (${myLots - halfLots} lot) jika momentum breakout berlanjut`
-                                      : `Lepas sisa 50% (${myLots - halfLots} lot) saat euforia pasar (+1 SD)`}
+                                      : `Lepas sisa 50% (${myLots - halfLots} lot) pada skenario imbal hasil 10%`}
                                   </p>
                                 </div>
                                 <div className="text-right">
-                                  <span className="text-[10px] text-slate-400 block">Hasil di Portofolio:</span>
-                                  <span className={`font-bold font-mono text-xs ${tp2GainTotal >= 0 ? 'text-indigo-700' : 'text-rose-700'}`}>
+                                  <span className="text-xs text-muted block">Hasil di Portofolio:</span>
+                                  <span className={`font-semibold font-mono text-xs ${tp2GainTotal >= 0 ? 'text-accent' : 'text-negative'}`}>
                                     {tp2GainTotal >= 0 ? '+' : ''}{formatRupiah(tp2GainTotal)}
                                   </span>
                                 </div>
                               </div>
 
                               {/* STOP LOSS */}
-                              <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 flex items-center justify-between">
+                              <div className="p-2.5 rounded-lg bg-negative-soft/70 border border-negative-line flex items-center justify-between">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-rose-500"></span>
-                                    <strong className="text-slate-900 text-xs">
+                                    <span className="w-2 h-2 rounded-full bg-negative"></span>
+                                    <strong className="text-white text-xs">
                                       {isSwing ? 'Batas Cut Loss Ketat (SL):' : 'Batas Cut Loss (SL):'} {formatRupiah(slPrice)}
                                     </strong>
-                                    <span className="text-[10px] font-bold text-rose-700 font-mono">
-                                      ({slPctFromAvg.toFixed(1)}% dari Avg)
+                                    <span className="text-xs font-semibold text-negative font-mono">
+                                      ({slPctFromAvg.toFixed(1)}% dari rata-rata)
                                     </span>
                                   </div>
-                                  <p className="text-[10px] text-slate-500">
+                                  <p className="text-xs text-muted">
                                     {isSwing
                                       ? 'Disiplin cut loss jika breakdown support teknikal 20D'
                                       : 'Batas risiko toleransi jika penurunan berlanjut di bawah support pasar'}
                                   </p>
                                 </div>
                                 <div className="text-right">
-                                  <span className="text-[10px] text-rose-500 block">Maksimal Risiko:</span>
-                                  <span className="font-bold font-mono text-rose-700 text-xs">
+                                  <span className="text-xs text-negative block">Maksimal Risiko:</span>
+                                  <span className="font-semibold font-mono text-negative text-xs">
                                     -{formatRupiah(Math.abs(slLossTotal))}
                                   </span>
                                 </div>
@@ -2857,27 +2048,29 @@ export default function Home() {
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* PANEL KANAN 2: RANKING SAHAM UNDERVALUED DENGAN FILTER CUSTOM MARKET CAP */}
-            {rightPanelTab === 'ranking' && (
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+          </section>
+          <div id="market-list" className="half">
+            <div className="tool-tabs" role="group" aria-label="Daftar saham">
+              <button aria-pressed={marketView === 'ranking'} onClick={() => setMarketView('ranking')}>Peringkat</button>
+              <button aria-pressed={marketView === 'daily'} onClick={() => setMarketView('daily')}>Pantauan hari ini</button>
+            </div>
+            {marketView === 'ranking' ? (
+              <div className="bg-surface rounded-lg border border-line p-5 shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-line">
                   <div className="flex items-center gap-2">
                     <div className={`p-1.5 rounded-lg border ${
                       tradeMode === 'swing'
-                        ? 'bg-amber-100 border-amber-300 text-amber-900'
-                        : 'bg-amber-50 border-amber-200 text-amber-700'
+                        ? 'bg-warning-soft border-warning-line text-warning'
+                        : 'bg-warning-soft border-warning-line text-warning'
                     }`}>
-                      {tradeMode === 'swing' ? <Zap className="w-4 h-4 text-amber-900" /> : <Award className="w-4 h-4" />}
+                      {tradeMode === 'swing' ? <Zap className="w-4 h-4 text-warning" /> : <Award className="w-4 h-4" />}
                     </div>
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {tradeMode === 'swing' ? 'Rank Saham Potensi Cuan Cepat (Swing)' : 'Rank Saham Undervalued'}
+                      <h3 className="text-sm font-semibold text-white">
+                        {tradeMode === 'swing' ? 'Peringkat momentum' : 'Peringkat saham'}
                       </h3>
-                      <p className="text-xs text-slate-500">
-                        {tradeMode === 'swing' ? 'Disortir berdasarkan Momentum & Ruang Cuan ke Resistance' : `Filter Market Cap: > ${activeMinCapDisplay}`}
+                      <p className="text-xs text-muted">
+                        {tradeMode === 'swing' ? 'Diurutkan menurut momentum dan jarak ke resistance' : `Kapitalisasi di atas ${activeMinCapDisplay}`}
                       </p>
                     </div>
                   </div>
@@ -2885,7 +2078,7 @@ export default function Home() {
                     type="button"
                     onClick={() => fetchScreener()}
                     disabled={screenerLoading}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 transition cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-inset text-muted transition cursor-pointer"
                     title="Refresh data ranking"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${screenerLoading ? 'animate-spin' : ''}`} />
@@ -2893,12 +2086,11 @@ export default function Home() {
                 </div>
 
                 {/* INPUT CUSTOM FILTER MARKET CAP */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                <div className="p-3 rounded-lg bg-inset border border-line space-y-2 text-xs">
                   <div className="flex justify-between items-center">
-                    <label className="font-semibold text-slate-700 block">
-                      Minimal Market Cap (Triliun Rp):
+                    <label className="font-semibold text-plain block">
+                      Kapitalisasi minimum (Rp triliun)
                     </label>
-                    <span className="text-[10px] text-slate-400">Filter Anti-Gorengan</span>
                   </div>
 
                   <form
@@ -2909,21 +2101,21 @@ export default function Home() {
                     className="flex gap-2"
                   >
                     <div className="relative flex-1">
-                      <span className="absolute left-3 top-2 font-mono font-bold text-slate-400 text-xs">Rp</span>
-                      <input
+                      <span className="absolute left-3 top-2 font-mono font-semibold text-muted text-xs">Rp</span>
+                        <input inputMode="decimal" aria-label="Kapitalisasi minimum dalam triliun rupiah"
                         type="text"
                         value={screenerMinCapInput}
                         onChange={(e) => setScreenerMinCapInput(e.target.value)}
                         placeholder="Contoh: 1 (atau 5, 10, 50)"
-                        className="w-full bg-white border border-slate-300 rounded-lg pl-9 pr-8 py-1.5 text-slate-900 font-bold font-mono outline-none focus:border-slate-500 text-xs"
+                        className="w-full bg-surface border border-line rounded-lg pl-9 pr-8 py-1.5 text-white font-semibold font-mono outline-none focus:border-line text-xs"
                       />
-                      <span className="absolute right-3 top-2 font-bold text-slate-400 text-xs">T</span>
+                      <span className="absolute right-3 top-2 font-semibold text-muted text-xs">T</span>
                     </div>
 
                     <button
                       type="submit"
                       disabled={screenerLoading}
-                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold rounded-lg text-xs transition cursor-pointer flex items-center gap-1.5"
+                      className="px-3 py-1.5 bg-primary hover:bg-primary disabled:opacity-50 text-white font-semibold rounded-lg text-xs transition cursor-pointer flex items-center gap-1.5"
                     >
                       <Filter className="w-3.5 h-3.5" />
                       <span>Terapkan</span>
@@ -2932,7 +2124,7 @@ export default function Home() {
 
                   {/* Quick Chip Presets untuk Market Cap */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span className="text-[10px] text-slate-400">Pilihan Cepat:</span>
+                    <span className="text-xs text-muted">Pilihan Cepat:</span>
                     {[0.5, 1, 5, 10, 50].map((cap) => (
                       <button
                         key={cap}
@@ -2941,10 +2133,10 @@ export default function Home() {
                           setScreenerMinCapInput(cap.toString());
                           fetchScreener(cap);
                         }}
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${
+                        className={`px-2 py-0.5 rounded text-xs font-semibold transition cursor-pointer ${
                           screenerMinCapInput === cap.toString()
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300 font-bold'
-                            : 'bg-white hover:bg-slate-200 text-slate-700 border border-slate-200'
+                            ? 'bg-warning-soft text-warning border border-warning-line font-semibold'
+                            : 'bg-surface hover:bg-line text-plain border border-line'
                         }`}
                       >
                         &gt; {cap}T
@@ -2953,73 +2145,124 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* FILTER FRAKSI HARGA SAHAM: 1 - 100, 100 - 1.000, > 1.000 */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                  <div className="flex justify-between items-center">
-                    <label className="font-semibold text-slate-700 block">
-                      Filter Rentang Harga Saham (Per Lembar):
-                    </label>
-                    <span className="text-[10px] text-slate-400">Fraksi Harga</span>
+                {/* FILTER DAN SORTING BAR */}
+                <div className="p-3 rounded-lg bg-inset border border-line space-y-3 text-xs">
+                  {/* Baris 1: Filter Fraksi Harga */}
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="font-semibold text-plain text-xs">Rentang Harga:</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 p-1 bg-surface rounded-lg border border-line text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPriceFilter('all');
+                          setScreenerPage(1);
+                        }}
+                        className={`py-1 rounded-md transition text-center cursor-pointer ${
+                          priceFilter === 'all'
+                            ? tradeMode === 'swing' ? 'bg-warning text-white font-semibold shadow-xs' : 'bg-primary text-white font-semibold shadow-xs'
+                            : 'text-plain hover:text-white'
+                        }`}
+                      >
+                        Semua
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPriceFilter('under100');
+                          setScreenerPage(1);
+                        }}
+                        className={`py-1 rounded-md transition text-center cursor-pointer ${
+                          priceFilter === 'under100'
+                            ? tradeMode === 'swing' ? 'bg-warning text-white font-semibold shadow-xs' : 'bg-primary text-white font-semibold shadow-xs'
+                            : 'text-plain hover:text-white'
+                        }`}
+                      >
+                        1 - 100
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPriceFilter('100to1000');
+                          setScreenerPage(1);
+                        }}
+                        className={`py-1 rounded-md transition text-center cursor-pointer ${
+                          priceFilter === '100to1000'
+                            ? tradeMode === 'swing' ? 'bg-warning text-white font-semibold shadow-xs' : 'bg-primary text-white font-semibold shadow-xs'
+                            : 'text-plain hover:text-white'
+                        }`}
+                      >
+                        100 - 1k
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPriceFilter('above1000');
+                          setScreenerPage(1);
+                        }}
+                        className={`py-1 rounded-md transition text-center cursor-pointer ${
+                          priceFilter === 'above1000'
+                            ? tradeMode === 'swing' ? 'bg-warning text-white font-semibold shadow-xs' : 'bg-primary text-white font-semibold shadow-xs'
+                            : 'text-plain hover:text-white'
+                        }`}
+                      >
+                        &gt; 1k
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-1 p-1 bg-white rounded-lg border border-slate-200 text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setPriceFilter('all')}
-                      className={`py-1 rounded-md transition text-center cursor-pointer ${
-                        priceFilter === 'all'
-                          ? 'bg-slate-900 text-white font-bold shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Semua
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPriceFilter('under100')}
-                      className={`py-1 rounded-md transition text-center cursor-pointer ${
-                        priceFilter === 'under100'
-                          ? 'bg-indigo-600 text-white font-bold shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      1 - 100
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPriceFilter('100to1000')}
-                      className={`py-1 rounded-md transition text-center cursor-pointer ${
-                        priceFilter === '100to1000'
-                          ? 'bg-indigo-600 text-white font-bold shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      100 - 1k
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPriceFilter('above1000')}
-                      className={`py-1 rounded-md transition text-center cursor-pointer ${
-                        priceFilter === 'above1000'
-                          ? 'bg-indigo-600 text-white font-bold shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      &gt; 1k
-                    </button>
+                  {/* Baris 2: Sort Dropdown & Label */}
+                  <div className="pt-2 border-t border-line/70 flex items-center justify-between gap-2">
+                    <label htmlFor="screener-sort-select" className="flex items-center gap-1.5 text-xs font-semibold text-plain shrink-0 cursor-pointer">
+                      <Filter className="w-3.5 h-3.5 text-muted" />
+                      <span>Urutkan:</span>
+                    </label>
+
+                    <div className="relative flex-1 max-w-[210px]">
+                      <select
+                        id="screener-sort-select"
+                        value={screenerSort}
+                        onChange={(e) => {
+                          setScreenerSort(e.target.value);
+                          setScreenerPage(1);
+                        }}
+                        className="w-full appearance-none bg-surface border border-line hover:border-line text-white text-xs font-semibold rounded-lg pl-2.5 pr-7 py-1.5 shadow-xs outline-none focus:ring-1 focus:ring-accent-line cursor-pointer transition"
+                      >
+                        {tradeMode === 'invest' ? (
+                          <>
+                            <option value="default">Skor valuasi</option>
+                            <option value="yield">% Dividend Yield Tertinggi</option>
+                            <option value="payouts">Frekuensi Dividen Terbanyak (x/thn)</option>
+                            <option value="pbv">PBV Terdiskon (Paling Murah)</option>
+                            <option value="per">PER Terendah (Valuasi Laba)</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="default">Rekomendasi Swing (Momentum + Vol)</option>
+                            <option value="risk">Toleransi Risiko Terkecil</option>
+                            <option value="upside">Target Upside Resistance Tertinggi</option>
+                            <option value="volume">Lonjakan Volume (Spike) Terbesar</option>
+                            <option value="oversold">Paling Oversold (RSI Terendah)</option>
+                            <option value="gain">Kenaikan Hari Ini Terkuat</option>
+                          </>
+                        )}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-muted absolute right-2 top-2 pointer-events-none" />
+                    </div>
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-1.5">
-                  <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <div className="p-2.5 rounded-lg bg-inset border border-line text-xs text-plain flex items-start gap-1.5">
+                  <Filter className="w-3.5 h-3.5 text-muted shrink-0 mt-0.5" />
                   <span>
                     {tradeMode === 'swing' ? (
                       <>
-                        ⚡ <strong>Mode Swing Trade Aktif:</strong> Memprioritaskan saham dengan <strong>Volume Breakout</strong>, <strong>Pantulan Oversold (RSI)</strong>, dan ruang kenaikan tercepat ke Resistance.
+                        <strong>Mode Swing Trade Aktif:</strong> Memprioritaskan saham dengan <strong>Volume Breakout</strong>, <strong>Pantulan Oversold (RSI)</strong>, dan ruang kenaikan tercepat ke Resistance.
                       </>
                     ) : (
                       <>
-                        🌿 <strong>Mode Investasi Aktif:</strong> Diurutkan berdasarkan Skor Komposit Nilai (Margin of Safety, Diskon PBV di bawah nilai buku, Imbal Hasil Dividen, & Stabilitas PER).
+                        Skor menggabungkan diskon terhadap nilai wajar, PBV, imbal hasil dividen, dan PER.
                       </>
                     )}
                   </span>
@@ -3027,35 +2270,77 @@ export default function Home() {
 
                 {screenerLoading ? (
                   <div className="py-6 space-y-3">
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-indigo-700 bg-indigo-50/70 border border-indigo-200/60 py-2 px-3 rounded-lg animate-pulse">
-                      <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                      <span>{tradeMode === 'swing' ? '⚡ Memindai momentum & sinyal swing cepat...' : '🌿 Memindai valuasi & margin of safety saham IDX...'}</span>
+                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-accent bg-accent-soft/70 border border-accent-line/60 py-2 px-3 rounded-lg animate-pulse">
+                      <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                      <span>{tradeMode === 'swing' ? 'Memindai momentum & sinyal swing cepat...' : 'Memindai valuasi & margin of safety saham IDX...'}</span>
                     </div>
                     <div className="space-y-2">
                       {[...Array(4)].map((_, i) => (
-                        <div key={i} className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 animate-pulse flex items-center justify-between gap-3">
+                        <div key={i} className="p-3 rounded-lg border border-line bg-inset/60 animate-pulse flex items-center justify-between gap-3">
                           <div className="space-y-1.5 flex-1">
-                            <div className="h-4 bg-slate-200 rounded w-1/4" />
-                            <div className="h-3 bg-slate-100 rounded w-1/2" />
+                            <div className="h-4 bg-line rounded w-1/4" />
+                            <div className="h-3 bg-inset rounded w-1/2" />
                           </div>
-                          <div className="h-6 bg-slate-200 rounded-md w-16" />
+                          <div className="h-6 bg-line rounded-md w-16" />
                         </div>
                       ))}
                     </div>
                   </div>
                 ) : (() => {
-                  const filteredStocks = screenerList.filter((item: ScreenerStock) => {
+                  let filteredStocks = screenerList.filter((item: ScreenerStock) => {
                     if (priceFilter === 'under100') return item.price >= 1 && item.price <= 100;
                     if (priceFilter === '100to1000') return item.price > 100 && item.price <= 1000;
                     if (priceFilter === 'above1000') return item.price > 1000;
                     return true;
                   });
 
+                  // Sorting dinamis sesuai mode
+                  if (tradeMode === 'invest') {
+                    if (screenerSort === 'yield') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => (b.dividendYield || 0) - (a.dividendYield || 0));
+                    } else if (screenerSort === 'payouts') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => {
+                        const payoutA = a.payoutsPerYear || 0;
+                        const payoutB = b.payoutsPerYear || 0;
+                        if (payoutB !== payoutA) return payoutB - payoutA;
+                        return (b.dividendYield || 0) - (a.dividendYield || 0);
+                      });
+                    } else if (screenerSort === 'pbv') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => {
+                        const pbvA = a.pbv && a.pbv > 0 ? a.pbv : 999;
+                        const pbvB = b.pbv && b.pbv > 0 ? b.pbv : 999;
+                        return pbvA - pbvB;
+                      });
+                    } else if (screenerSort === 'per') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => {
+                        const perA = a.per && a.per > 0 ? a.per : 999;
+                        const perB = b.per && b.per > 0 ? b.per : 999;
+                        return perA - perB;
+                      });
+                    }
+                  } else if (tradeMode === 'swing') {
+                    if (screenerSort === 'risk') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => (a.riskPercent ?? 999) - (b.riskPercent ?? 999));
+                    } else if (screenerSort === 'upside') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => (b.swingPotential || 0) - (a.swingPotential || 0));
+                    } else if (screenerSort === 'volume') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => (b.volSpike || 0) - (a.volSpike || 0));
+                    } else if (screenerSort === 'oversold') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => {
+                        const rsiA = a.rsi !== null && a.rsi !== undefined ? a.rsi : 100;
+                        const rsiB = b.rsi !== null && b.rsi !== undefined ? b.rsi : 100;
+                        return rsiA - rsiB;
+                      });
+                    } else if (screenerSort === 'gain') {
+                      filteredStocks = [...filteredStocks].sort((a, b) => (b.changePercent || 0) - (a.changePercent || 0));
+                    }
+                  }
+
                   if (filteredStocks.length === 0) {
                     return (
-                      <div className="py-8 text-center text-xs text-slate-400 space-y-1">
-                        <p className="font-semibold text-slate-600">Tidak ada saham dalam rentang harga ini</p>
-                        <p className="text-[11px]">Coba ganti filter rentang harga atau kurangi batas minimal Market Cap.</p>
+                      <div className="py-8 text-center text-xs text-muted space-y-1">
+                        <p className="font-semibold text-plain">Tidak ada saham dalam rentang harga ini</p>
+                        <p className="text-xs">Coba ganti filter rentang harga atau kurangi batas minimal Market Cap.</p>
                       </div>
                     );
                   }
@@ -3072,29 +2357,40 @@ export default function Home() {
                           const rankNumber = startIndex + idx + 1;
                           return (
                             <div
+                            role="button" tabIndex={0}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                event.currentTarget.click();
+                              }
+                            }}
                               key={item.ticker}
                               onClick={() => {
                                 setTickerInput(item.ticker);
                                 fetchStock(item.ticker);
+                                  document.getElementById('search')?.scrollIntoView();
                               }}
-                              className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                            className={`grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-3 p-3 rounded-lg border transition-colors cursor-pointer ${
                                 stock?.ticker === item.ticker
                                   ? tradeMode === 'swing'
-                                    ? 'bg-amber-50/60 border-amber-300 ring-1 ring-amber-200'
-                                    : 'bg-indigo-50/50 border-indigo-300 ring-1 ring-indigo-200'
-                                  : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                                    ? 'bg-warning-soft/60 border-warning-line ring-1 ring-warning-line'
+                                    : 'bg-accent-soft/50 border-accent-line ring-1 ring-accent-line'
+                                  : 'bg-surface border-line hover:border-line hover:bg-inset/70'
                               }`}
                             >
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <span className={`w-5 h-5 rounded-full border flex items-center justify-center text-[10px] font-bold font-mono ${
-                                    tradeMode === 'swing'
-                                      ? 'bg-amber-100 border-amber-300 text-amber-900'
-                                      : 'bg-slate-100 border-slate-200 text-slate-600'
-                                  }`}>
-                                    #{rankNumber}
-                                  </span>
-                                  <span className="font-bold text-xs text-slate-900 font-mono">{item.ticker}</span>
+                              <div className="contents">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs text-muted font-mono">#{rankNumber}</span>
+                                    <span className="font-semibold text-sm text-white font-mono">{item.ticker}</span>
+                                  {tradeMode === 'invest' && item.payoutsPerYear !== undefined && item.payoutsPerYear !== null && item.payoutsPerYear > 0 && (
+                                    <span
+                                      title={`Emiten membagikan dividen ${item.payoutFrequencyText || `${item.payoutsPerYear}x / tahun`}`}
+                                      className="px-1.5 py-0.2 rounded-full text-xs font-semibold bg-accent-soft text-accent border border-accent-line/80 flex items-center gap-0.5 shrink-0"
+                                    >
+                                      <span>{item.payoutsPerYear}x/thn</span>
+                                    </span>
+                                  )}
                                   {tradeMode === 'swing' && (
                                     <div className="flex items-center gap-1 flex-wrap">
                                       {item.signalTags && item.signalTags.length > 0 ? (
@@ -3102,41 +2398,42 @@ export default function Home() {
                                           <span
                                             key={tagIdx}
                                             title={tag.tooltip}
-                                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${tag.badge}`}
+                                            className={`px-1.5 py-0.2 rounded text-xs font-semibold border bg-accent-soft border-accent-line text-accent`}
                                           >
                                             {tag.label}
                                           </span>
                                         ))
                                       ) : item.swingSignal ? (
-                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${item.swingSignalBadge}`}>
+                                        <span className={`px-1.5 py-0.5 rounded text-xs font-semibold border bg-accent-soft border-accent-line text-accent`}>
                                           {item.swingSignal}
                                         </span>
                                       ) : null}
                                     </div>
                                   )}
-                                  <span className="text-[10px] text-slate-400 truncate max-w-[110px]">{item.name}</span>
+                                  </div>
+                                  <span className="block truncate text-xs text-muted">{item.name}</span>
                                 </div>
 
-                                <div className="flex items-center gap-2 text-[10px] text-slate-500">
+                                <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
                                   {tradeMode === 'swing' ? (
                                     <>
-                                      <span>RSI: <strong className={item.rsi && item.rsi <= 35 ? 'text-emerald-700 font-bold' : item.rsi && item.rsi >= 70 ? 'text-rose-700 font-bold' : 'text-slate-700'}>{item.rsi || '-'}</strong></span>
+                                      <span>RSI: <strong className={item.rsi && item.rsi <= 35 ? 'text-positive font-semibold' : item.rsi && item.rsi >= 70 ? 'text-negative font-semibold' : 'text-plain'}>{item.rsi || '-'}</strong></span>
                                       <span>•</span>
-                                      <span>Vol: <strong className={item.volSpike && item.volSpike >= 1.5 ? 'text-indigo-700 font-bold' : 'text-slate-700'}>{item.volSpike ? `${item.volSpike}x` : '1x'}</strong></span>
+                                      <span>Vol: <strong className={item.volSpike && item.volSpike >= 1.5 ? 'text-accent font-semibold' : 'text-plain'}>{item.volSpike ? `${item.volSpike}x` : '1x'}</strong></span>
                                       <span>•</span>
-                                      <span>MA: <strong className={item.isBullishAlignment ? 'text-emerald-700 font-bold' : item.isGoldenCross ? 'text-indigo-700 font-bold' : 'text-slate-700'}>
-                                        {item.isBullishAlignment ? '5>10>20 🔥' : item.isGoldenCross ? 'GC MA5 ⚡' : item.trend === 'uptrend' ? '> MA20' : '< MA20'}
+                                      <span>MA: <strong className={item.isBullishAlignment ? 'text-positive font-semibold' : item.isGoldenCross ? 'text-accent font-semibold' : 'text-plain'}>
+                                        {item.isBullishAlignment ? '5>10>20 ' : item.isGoldenCross ? 'GC MA5 ' : item.trend === 'uptrend' ? '> MA20' : '< MA20'}
                                       </strong></span>
                                     </>
                                   ) : (
                                     <>
-                                      <span>M.Cap: <strong className="text-slate-700">{item.marketCapFormatted}</strong></span>
+                                      <span>M.Cap: <strong className="text-plain">{item.marketCapFormatted}</strong></span>
                                       <span>•</span>
-                                      <span>PER: <strong className="text-slate-700">{item.per ? `${item.per}x` : '-'}</strong></span>
+                                      <span>PER: <strong className="text-plain">{item.per ? `${item.per}x` : '-'}</strong></span>
                                       {item.dividendYield && (
                                         <>
                                           <span>•</span>
-                                          <span className="text-emerald-700 font-semibold">Yield {item.dividendYield}%</span>
+                                          <span className="text-positive font-semibold">Yield {item.dividendYield}%</span>
                                         </>
                                       )}
                                     </>
@@ -3144,23 +2441,23 @@ export default function Home() {
                                 </div>
                               </div>
 
-                              <div className="text-right shrink-0">
-                                <span className="font-extrabold text-xs text-slate-900 font-mono block">
+                              <div className="col-start-2 row-start-1 text-right">
+                                <span className="font-semibold text-xs text-white font-mono block">
                                   {formatRupiah(item.price)}
                                 </span>
                                 {tradeMode === 'swing' ? (
-                                  <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-100 text-amber-900 border border-amber-300">
+                                  <span className="inline-block px-1.5 py-0.5 rounded text-xs font-semibold font-mono bg-warning-soft text-warning border border-warning-line">
                                     Upside +{item.swingPotential}%
                                   </span>
                                 ) : (
-                                  <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold font-mono ${
-                                    item.marginOfSafety >= 15
-                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                      : item.marginOfSafety <= -15
-                                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                      : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  <span className={`inline-block px-1.5 py-0.5 rounded text-xs font-semibold font-mono ${
+                                    (item.marginOfSafety ?? 0) >= 15
+                                      ? 'bg-positive-soft text-positive border border-positive-line'
+                                      : (item.marginOfSafety ?? 0) <= -15
+                                      ? 'bg-negative-soft text-negative border border-negative-line'
+                                      : 'bg-warning-soft text-warning border border-warning-line'
                                   }`}>
-                                    MoS {item.marginOfSafety >= 0 ? '+' : ''}{item.marginOfSafety}%
+                                    Diskon {figure(item.marginOfSafety, '%')}
                                   </span>
                                 )}
                               </div>
@@ -3171,9 +2468,9 @@ export default function Home() {
 
                       {/* NAVIGASI PAGINATION RANKING */}
                       {totalPages > 1 && (
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                          <span className="text-[11px] font-medium text-slate-500">
-                            Hal <strong className="text-slate-800">{currentPage}</strong> dari <strong className="text-slate-800">{totalPages}</strong> ({filteredStocks.length} Saham)
+                        <div className="pt-2 border-t border-line flex items-center justify-between text-xs text-plain">
+                          <span className="text-xs font-medium text-muted">
+                            Hal <strong className="text-white">{currentPage}</strong> dari <strong className="text-white">{totalPages}</strong> ({filteredStocks.length} Saham)
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -3183,10 +2480,10 @@ export default function Home() {
                                 screenerListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
                               disabled={currentPage <= 1}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-[11px] flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
+                              className="px-2.5 py-1 rounded-lg border border-line bg-surface hover:bg-inset disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
-                              Prev
+                              Sebelumnya
                             </button>
                             <button
                               type="button"
@@ -3195,9 +2492,9 @@ export default function Home() {
                                 screenerListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
                               disabled={currentPage >= totalPages}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-[11px] flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
+                              className="px-2.5 py-1 rounded-lg border border-line bg-surface hover:bg-inset disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
                             >
-                              Next
+                              Berikutnya
                               <ChevronRight className="w-3.5 h-3.5" />
                             </button>
                           </div>
@@ -3207,56 +2504,53 @@ export default function Home() {
                   );
                 })()}
             </div>
-            )}
-
-            {/* PANEL KANAN 3: WATCHLIST HARIAN (SAHAM MENARIK HARI INI) */}
-            {rightPanelTab === 'daily' && (
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            ) : (
+              <div className="bg-surface rounded-lg border border-line p-5 shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-line">
                   <div className="flex items-center gap-2">
                     <div className={`p-1.5 rounded-lg border ${
                       tradeMode === 'swing'
-                        ? 'bg-amber-100 border-amber-300 text-amber-900'
-                        : 'bg-rose-50 border-rose-200 text-rose-600'
+                        ? 'bg-warning-soft border-warning-line text-warning'
+                        : 'bg-negative-soft border-negative-line text-negative'
                     }`}>
-                      {tradeMode === 'swing' ? <Zap className="w-4 h-4 text-amber-900" /> : <Flame className="w-4 h-4 text-rose-600" />}
+                      {tradeMode === 'swing' ? <Zap className="w-4 h-4 text-warning" /> : <Flame className="w-4 h-4 text-negative" />}
                     </div>
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {tradeMode === 'swing' ? 'Watchlist Swing Trade (Pilihan Cepat Cuan)' : 'Watchlist Harian (Pilihan Hari Ini)'}
+                      <h3 className="text-sm font-semibold text-white">
+                        {tradeMode === 'swing' ? 'Pantauan swing trade' : 'Pantauan hari ini'}
                       </h3>
-                      <p className="text-xs text-slate-500">{dailyDateFormatted || 'Update Realtime Hari Ini'}</p>
+                      <p className="text-xs text-muted">{dailyDateFormatted || 'Update Realtime Hari Ini'}</p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => fetchDailyWatchlist()}
                     disabled={dailyLoading}
-                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 transition cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-inset text-muted transition cursor-pointer"
                     title="Refresh rekomendasi hari ini"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${dailyLoading ? 'animate-spin' : ''}`} />
                   </button>
                 </div>
 
-                <div className={`p-2.5 rounded-lg border text-[11px] flex items-start gap-1.5 ${
+                <div className={`p-2.5 rounded-lg border text-xs flex items-start gap-1.5 ${
                   tradeMode === 'swing'
-                    ? 'bg-amber-50/70 border-amber-200 text-amber-950'
-                    : 'bg-rose-50/50 border-rose-200 text-rose-950'
+                    ? 'bg-warning-soft/70 border-warning-line text-warning'
+                    : 'bg-negative-soft/50 border-negative-line text-negative'
                 }`}>
                   {tradeMode === 'swing' ? (
-                    <Zap className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <Zap className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
                   ) : (
-                    <Flame className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <Flame className="w-3.5 h-3.5 text-negative shrink-0 mt-0.5" />
                   )}
                   <span>
                     {tradeMode === 'swing' ? (
                       <>
-                        ⚡ <strong>Pilihan Cuan Cepat Swing Trade:</strong> Memindai saham IDX dengan <strong>Volume Breakout</strong> (lonjakan transaksi), <strong>Oversold Rebound</strong> (pantulan RSI), dan <strong>Momentum Uptrend Awal</strong> di atas MA20. Dilengkapi <strong>Filter Anti-FOMO</strong> (mengecualikan saham yang sudah terbang tinggi &gt;7.5% agar terhindar dari risiko terbanting/guyuran).
+                          Daftar ini memantau perubahan volume, RSI, dan harga terhadap rata-rata 20 sesi. Saham yang naik lebih dari 7,5% hari ini tidak disertakan.
                       </>
                     ) : (
                       <>
-                        🌿 <strong>Pilihan Investasi Hari Ini:</strong> Saham IDX terkurasi otomatis berdasarkan <strong>Valuasi Diskon Tinggi (MoS)</strong>, <strong>Dividen Jumbo</strong>, dan <strong>Dekat Bottom 52 Minggu</strong>.
+                          Saham dikelompokkan menurut diskon harga, imbal hasil dividen, dan jarak dari harga terendah dalam 52 minggu.
                       </>
                     )}
                   </span>
@@ -3264,84 +2558,166 @@ export default function Home() {
 
                 {/* BANNER SENTIMEN IHSG REALTIME */}
                 {tradeMode === 'swing' && ihsg && ihsg.status === 'bearish' && (
-                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-900 flex items-start gap-2">
-                    <span className="text-base shrink-0">⚠️</span>
+                  <div className="p-2.5 rounded-lg bg-negative-soft border border-negative-line text-xs text-negative flex items-start gap-2">
+                    <span className="text-base shrink-0"></span>
                     <div>
-                      <strong className="block text-rose-950">Sentimen Pasar Melemah (IHSG {ihsg.changePercent >= 0 ? '+' : ''}{ihsg.changePercent.toFixed(2)}%)</strong>
-                      <p className="text-rose-800 leading-snug mt-0.5">{ihsg.advice}</p>
+                      <strong className="block text-negative">Sentimen Pasar Melemah (IHSG {ihsg.changePercent >= 0 ? '+' : ''}{ihsg.changePercent.toFixed(2)}%)</strong>
+                        <p className="text-negative leading-snug mt-0.5">Bandingkan perubahan harga saham dengan IHSG untuk melihat apakah keduanya bergerak searah.</p>
                     </div>
                   </div>
                 )}
 
+                {/* FILTER SORTING WATCHLIST / TRENDING */}
+                <div className="flex items-center justify-between gap-2 p-2.5 bg-inset/80 rounded-lg border border-line/80">
+                  <label htmlFor="daily-sort-select" className="flex items-center gap-1.5 text-xs font-semibold text-plain shrink-0 cursor-pointer">
+                    <Filter className="w-3.5 h-3.5 text-muted" />
+                    <span>Urutkan:</span>
+                  </label>
+
+                  <div className="relative flex-1 max-w-[210px]">
+                    <select
+                      id="daily-sort-select"
+                      value={dailySort}
+                      onChange={(e) => {
+                        setDailySort(e.target.value);
+                        setDailyPage(1);
+                      }}
+                      className="w-full appearance-none bg-surface border border-line hover:border-line text-white text-xs font-semibold rounded-lg pl-2.5 pr-7 py-1.5 shadow-xs outline-none focus:ring-1 focus:ring-accent-line cursor-pointer transition"
+                    >
+                      {tradeMode === 'swing' ? (
+                        <>
+                          <option value="default">Urutan awal</option>
+                          <option value="risk">Toleransi Risiko Terkecil</option>
+                          <option value="upside">Target Upside Resistance Tertinggi</option>
+                          <option value="volume">Lonjakan Volume Spike Terbesar</option>
+                          <option value="oversold">Paling Oversold (RSI Terendah)</option>
+                          <option value="gain">Kenaikan Hari Ini Terkuat</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="default">Urutan awal</option>
+                          <option value="yield">% Dividend Yield Tertinggi</option>
+                          <option value="mos">Diskon MoS Tertinggi</option>
+                          <option value="low52">Dekat Bottom 52-Week Low</option>
+                          <option value="per">PER Terendah</option>
+                        </>
+                      )}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-muted absolute right-2 top-2 pointer-events-none" />
+                  </div>
+                </div>
+
                 {dailyLoading ? (
                   <div className="py-6 space-y-3">
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-rose-700 bg-rose-50/70 border border-rose-200/60 py-2 px-3 rounded-lg animate-pulse">
-                      <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
-                      <span>{tradeMode === 'swing' ? '⚡ Menganalisis sinyal & volume swing trade...' : '🌿 Memindai saham menarik hari ini...'}</span>
+                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-negative bg-negative-soft/70 border border-negative-line/60 py-2 px-3 rounded-lg animate-pulse">
+                      <Loader2 className="w-4 h-4 animate-spin text-negative" />
+                      <span>{tradeMode === 'swing' ? 'Menganalisis sinyal & volume swing trade...' : 'Memindai saham menarik hari ini...'}</span>
                     </div>
                     <div className="space-y-2.5">
                       {[...Array(3)].map((_, i) => (
-                        <div key={i} className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 animate-pulse space-y-2.5">
+                        <div key={i} className="p-3.5 rounded-lg border border-line bg-inset/60 animate-pulse space-y-2.5">
                           <div className="flex justify-between items-center">
-                            <div className="h-4 bg-slate-200 rounded w-1/3" />
-                            <div className="h-4 bg-slate-200 rounded w-1/5" />
+                            <div className="h-4 bg-line rounded w-1/3" />
+                            <div className="h-4 bg-line rounded w-1/5" />
                           </div>
-                          <div className="h-3 bg-slate-100 rounded w-4/5" />
+                          <div className="h-3 bg-inset rounded w-4/5" />
                           <div className="flex gap-2">
-                            <div className="h-5 bg-slate-100 rounded w-16" />
-                            <div className="h-5 bg-slate-100 rounded w-20" />
+                            <div className="h-5 bg-inset rounded w-16" />
+                            <div className="h-5 bg-inset rounded w-20" />
                           </div>
                         </div>
                       ))}
                     </div>
                   </div>
                 ) : dailyPicks.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-slate-400 space-y-1">
-                    <p className="font-semibold text-slate-600">Belum ada sinyal menarik saat ini</p>
-                    <p className="text-[11px]">Silakan klik tombol refresh untuk memindai pasar.</p>
+                  <div className="py-8 text-center text-xs text-muted space-y-1">
+                    <p className="font-semibold text-plain">Belum ada sinyal menarik saat ini</p>
+                    <p className="text-xs">Silakan klik tombol refresh untuk memindai pasar.</p>
                   </div>
                 ) : (() => {
-                  const totalDailyPages = Math.ceil(dailyPicks.length / ITEMS_PER_PAGE) || 1;
+                  const sortedDailyPicks = [...dailyPicks];
+
+                  if (tradeMode === 'swing') {
+                    if (dailySort === 'risk') {
+                      sortedDailyPicks.sort((a, b) => (a.riskPercent ?? 999) - (b.riskPercent ?? 999));
+                    } else if (dailySort === 'upside') {
+                      sortedDailyPicks.sort((a, b) => (b.swingPotential || 0) - (a.swingPotential || 0));
+                    } else if (dailySort === 'volume') {
+                      sortedDailyPicks.sort((a, b) => (b.volSpike || 0) - (a.volSpike || 0));
+                    } else if (dailySort === 'oversold') {
+                      sortedDailyPicks.sort((a, b) => {
+                        const rsiA = a.rsi !== null && a.rsi !== undefined ? a.rsi : 100;
+                        const rsiB = b.rsi !== null && b.rsi !== undefined ? b.rsi : 100;
+                        return rsiA - rsiB;
+                      });
+                    } else if (dailySort === 'gain') {
+                      sortedDailyPicks.sort((a, b) => (b.changePercent || 0) - (a.changePercent || 0));
+                    }
+                  } else {
+                    if (dailySort === 'yield') {
+                      sortedDailyPicks.sort((a, b) => (b.dividendYield || 0) - (a.dividendYield || 0));
+                    } else if (dailySort === 'mos') {
+                      sortedDailyPicks.sort((a, b) => (b.marginOfSafety || 0) - (a.marginOfSafety || 0));
+                    } else if (dailySort === 'low52') {
+                      sortedDailyPicks.sort((a, b) => (a.distanceFrom52wLow || 0) - (b.distanceFrom52wLow || 0));
+                    } else if (dailySort === 'per') {
+                      sortedDailyPicks.sort((a, b) => {
+                        const perA = a.per && a.per > 0 ? a.per : 999;
+                        const perB = b.per && b.per > 0 ? b.per : 999;
+                        return perA - perB;
+                      });
+                    }
+                  }
+
+                  const totalDailyPages = Math.ceil(sortedDailyPicks.length / ITEMS_PER_PAGE) || 1;
                   const currentDailyPage = Math.min(dailyPage, totalDailyPages);
                   const startDailyIndex = (currentDailyPage - 1) * ITEMS_PER_PAGE;
-                  const paginatedDailyPicks = dailyPicks.slice(startDailyIndex, startDailyIndex + ITEMS_PER_PAGE);
+                  const paginatedDailyPicks = sortedDailyPicks.slice(startDailyIndex, startDailyIndex + ITEMS_PER_PAGE);
 
                   return (
                     <div className="space-y-3">
                       <div ref={dailyListRef} className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1 scroll-smooth">
                         {paginatedDailyPicks.map((pick: DailyPickItem) => (
                           <div
+                            role="button" tabIndex={0}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                event.currentTarget.click();
+                              }
+                            }}
                             key={pick.ticker}
                             onClick={() => {
                               setTickerInput(pick.ticker);
                               fetchStock(pick.ticker);
+                                  document.getElementById('search')?.scrollIntoView();
                             }}
-                            className={`p-3.5 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                            className={`p-3.5 rounded-lg border transition-all cursor-pointer space-y-2 ${
                               stock?.ticker === pick.ticker
                                 ? tradeMode === 'swing'
-                                  ? 'bg-amber-50/60 border-amber-300 ring-1 ring-amber-200'
-                                  : 'bg-rose-50/40 border-rose-300 ring-1 ring-rose-200'
-                                : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                                  ? 'bg-warning-soft/60 border-warning-line ring-1 ring-warning-line'
+                                  : 'bg-negative-soft/40 border-negative-line ring-1 ring-negative-line'
+                                : 'bg-surface border-line hover:border-line hover:bg-inset/70'
                             }`}
                           >
                             {/* Header Kartu: Ticker & Badge Kategori */}
                             <div className="flex items-start justify-between gap-2">
                               <div>
                                 <div className="flex items-center gap-2">
-                                  <span className="font-mono font-extrabold text-sm text-slate-900">{pick.ticker}</span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${pick.tagColor}`}>
+                                  <span className="font-mono font-semibold text-sm text-white">{pick.ticker}</span>
+                                  <span className={`px-2 py-0.5 rounded text-xs font-semibold border bg-accent-soft border-accent-line text-accent`}>
                                     {pick.categoryLabel}
                                   </span>
                                 </div>
-                                <span className="text-[10px] text-slate-400 truncate block mt-0.5">{pick.name}</span>
+                                <span className="text-xs text-muted truncate block mt-0.5">{pick.name}</span>
                               </div>
 
                               <div className="text-right shrink-0">
-                                <span className="font-mono font-extrabold text-xs text-slate-900 block">
+                                <span className="font-mono font-semibold text-xs text-white block">
                                   {formatRupiah(pick.price)}
                                 </span>
-                                <span className={`inline-block font-mono text-[11px] font-bold ${
-                                  pick.changePercent >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                <span className={`inline-block font-mono text-xs font-semibold ${
+                                  pick.changePercent >= 0 ? 'text-positive' : 'text-negative'
                                 }`}>
                                   {pick.changePercent >= 0 ? '+' : ''}{pick.changePercent.toFixed(1)}%
                                 </span>
@@ -3349,37 +2725,37 @@ export default function Home() {
                             </div>
 
                             {/* Alasan Kenapa Menarik */}
-                            <div className="p-2 rounded-lg bg-slate-50 text-[11px] text-slate-700 leading-relaxed border border-slate-100 flex items-start gap-1.5">
-                              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                            <div className="p-2 rounded-lg bg-inset text-xs text-plain leading-relaxed border border-line flex items-start gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
                               <span>{pick.highlightReason}</span>
                             </div>
 
                             {/* PERINGATAN IHSG (JIKA SAHAM NAIK TINGGI TAPI IHSG MERAH) */}
                             {pick.ihsgWarning && (
-                              <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-900 leading-snug flex items-center gap-1.5">
+                              <div className="px-2.5 py-1.5 rounded-lg bg-warning-soft border border-warning-line text-xs text-warning leading-snug flex items-center gap-1.5">
                                 <span>{pick.ihsgWarning}</span>
                               </div>
                             )}
 
                             {/* PANDUAN HARGA: SUPPORT, RESIST, HARGA IDEAL BELI & STOP LOSS (RISK LOSS) */}
                             {(pick.support || pick.resistance || pick.idealBuyPrice || pick.stopLoss) && (
-                              <div className="space-y-1.5 p-2.5 rounded-lg bg-slate-50/90 border border-slate-200/80 text-[10px]">
-                                <div className="grid grid-cols-3 gap-1.5 pb-1.5 border-b border-slate-200/70">
+                              <div className="space-y-1.5 p-2.5 rounded-lg bg-inset/90 border border-line/80 text-xs">
+                                <div className="grid grid-cols-3 gap-1.5 pb-1.5 border-b border-line/70">
                                   <div className="space-y-0.5">
-                                    <span className="text-slate-400 block font-medium">Support:</span>
-                                    <span className="font-bold font-mono text-emerald-700 block">
+                                    <span className="text-muted block font-medium">Support:</span>
+                                    <span className="font-semibold font-mono text-positive block">
                                       {formatRupiah(pick.support)}
                                     </span>
                                   </div>
-                                  <div className="space-y-0.5 text-center border-x border-slate-200/80 px-1">
-                                    <span className="text-indigo-600 block font-bold">Ideal Beli:</span>
-                                    <span className="font-extrabold font-mono text-indigo-700 block bg-indigo-50/90 rounded py-0.2 border border-indigo-200/60">
+                                  <div className="space-y-0.5 text-center border-x border-line/80 px-1">
+                                    <span className="text-accent block font-semibold">Ideal Beli:</span>
+                                    <span className="font-semibold font-mono text-accent block bg-accent-soft/90 rounded py-0.2 border border-accent-line/60">
                                       {formatRupiah(pick.idealBuyPrice)}
                                     </span>
                                   </div>
                                   <div className="space-y-0.5 text-right">
-                                    <span className="text-slate-400 block font-medium">Resist (TP):</span>
-                                    <span className="font-bold font-mono text-emerald-700 block">
+                                    <span className="text-muted block font-medium">Resist (TP):</span>
+                                    <span className="font-semibold font-mono text-positive block">
                                       {formatRupiah(pick.resistance)}
                                     </span>
                                   </div>
@@ -3387,13 +2763,13 @@ export default function Home() {
 
                                 {/* BARIS RISIKO: STOP LOSS & RISK LOSS */}
                                 <div className="flex items-center justify-between pt-0.5">
-                                  <div className="flex items-center gap-1 text-rose-700 font-semibold">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
-                                    <span>Cut Loss (SL): <strong className="font-mono text-slate-900">{formatRupiah(pick.stopLoss)}</strong></span>
+                                  <div className="flex items-center gap-1 text-negative font-semibold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-negative animate-pulse"></span>
+                                    <span>Cut Loss (SL): <strong className="font-mono text-white">{formatRupiah(pick.stopLoss)}</strong></span>
                                   </div>
                                   <div className="flex items-center gap-1">
-                                    <span className="text-slate-400">Toleransi Risiko:</span>
-                                    <span className="font-bold font-mono text-[9px] px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-200">
+                                    <span className="text-muted">Toleransi Risiko:</span>
+                                    <span className="font-semibold font-mono text-xs px-1.5 py-0.2 rounded bg-negative-soft text-negative border border-negative-line">
                                       -{pick.riskPercent || 4}%
                                     </span>
                                   </div>
@@ -3402,26 +2778,26 @@ export default function Home() {
                             )}
 
                             {/* Quick Stats: PER, PBV, MoS, Yield / Swing Indicators */}
-                            <div className="flex items-center justify-between text-[10px] text-slate-500 pt-0.5 border-t border-slate-100">
+                            <div className="flex items-center justify-between text-xs text-muted pt-0.5 border-t border-line">
                               {tradeMode === 'swing' ? (
                                 <>
-                                  <span>RSI: <strong className={pick.rsi && pick.rsi <= 38 ? 'text-emerald-700 font-bold' : 'text-slate-700'}>{pick.rsi || '-'}</strong></span>
+                                  <span>RSI: <strong className={pick.rsi && pick.rsi <= 38 ? 'text-positive font-semibold' : 'text-plain'}>{pick.rsi || '-'}</strong></span>
                                   <span>•</span>
-                                  <span>Vol Spike: <strong className={pick.volSpike && pick.volSpike >= 1.4 ? 'text-indigo-700 font-bold' : 'text-slate-700'}>{pick.volSpike ? `${pick.volSpike}x` : '1x'}</strong></span>
+                                  <span>Vol Spike: <strong className={pick.volSpike && pick.volSpike >= 1.4 ? 'text-accent font-semibold' : 'text-plain'}>{pick.volSpike ? `${pick.volSpike}x` : '1x'}</strong></span>
                                   <span>•</span>
-                                  <span className="text-amber-800 font-bold">Upside Target: +{pick.swingPotential}%</span>
+                                  <span className="text-warning font-semibold">Upside Target: +{pick.swingPotential}%</span>
                                 </>
                               ) : (
                                 <>
-                                  <span>M.Cap: <strong className="text-slate-700">{pick.marketCapFormatted}</strong></span>
+                                  <span>M.Cap: <strong className="text-plain">{pick.marketCapFormatted}</strong></span>
                                   <span>•</span>
-                                  <span>PER: <strong className="text-slate-700">{pick.per ? `${pick.per}x` : '-'}</strong></span>
+                                  <span>PER: <strong className="text-plain">{pick.per ? `${pick.per}x` : '-'}</strong></span>
                                   <span>•</span>
-                                  <span>PBV: <strong className="text-slate-700">{pick.pbv ? `${pick.pbv}x` : '-'}</strong></span>
+                                  <span>PBV: <strong className="text-plain">{pick.pbv ? `${pick.pbv}x` : '-'}</strong></span>
                                   {pick.dividendYield && (
                                     <>
                                       <span>•</span>
-                                      <span className="text-emerald-700 font-bold">Yield {pick.dividendYield}%</span>
+                                      <span className="text-positive font-semibold">Yield {pick.dividendYield}%</span>
                                     </>
                                   )}
                                 </>
@@ -3433,9 +2809,9 @@ export default function Home() {
 
                       {/* NAVIGASI PAGINATION HARIAN */}
                       {totalDailyPages > 1 && (
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                          <span className="text-[11px] font-medium text-slate-500">
-                            Hal <strong className="text-slate-800">{currentDailyPage}</strong> dari <strong className="text-slate-800">{totalDailyPages}</strong> ({dailyPicks.length} Rekomendasi)
+                        <div className="pt-2 border-t border-line flex items-center justify-between text-xs text-plain">
+                          <span className="text-xs font-medium text-muted">
+                            Hal <strong className="text-white">{currentDailyPage}</strong> dari <strong className="text-white">{totalDailyPages}</strong> ({dailyPicks.length} Rekomendasi)
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -3445,10 +2821,10 @@ export default function Home() {
                                 dailyListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
                               disabled={currentDailyPage <= 1}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-[11px] flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
+                              className="px-2.5 py-1 rounded-lg border border-line bg-surface hover:bg-inset disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
-                              Prev
+                              Sebelumnya
                             </button>
                             <button
                               type="button"
@@ -3457,9 +2833,9 @@ export default function Home() {
                                 dailyListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
                               disabled={currentDailyPage >= totalDailyPages}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-[11px] flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
+                              className="px-2.5 py-1 rounded-lg border border-line bg-surface hover:bg-inset disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs flex items-center gap-0.5 cursor-pointer transition shadow-2xs"
                             >
-                              Next
+                              Berikutnya
                               <ChevronRight className="w-3.5 h-3.5" />
                             </button>
                           </div>
@@ -3471,15 +2847,11 @@ export default function Home() {
               </div>
             )}
 
-
-
           </div>
 
         </div>
 
-      </div>
-
-
+      </main>
 
     </div>
   );

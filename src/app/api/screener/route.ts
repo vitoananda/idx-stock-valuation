@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import YahooFinance from 'yahoo-finance2';
+import { calculateFundamentalValuation, quoteFundamentals } from '@/lib/valuation';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey', 'ripHistorical'] });
 
@@ -29,8 +30,10 @@ interface ScreenerStock {
   per: number | null;
   pbv: number | null;
   dividendYield: number | null;
-  marginOfSafety: number;
-  status: 'undervalued' | 'fair' | 'expensive';
+  payoutsPerYear?: number | null;
+  payoutFrequencyText?: string | null;
+  marginOfSafety: number | null;
+  status: 'undervalued' | 'fair' | 'expensive' | 'unavailable';
   // Properti Trading / Swing Momentum
   rsi?: number | null;
   ma5?: number | null;
@@ -41,6 +44,7 @@ interface ScreenerStock {
   volSpike?: number | null;
   trend?: 'uptrend' | 'downtrend' | 'sideways';
   swingPotential?: number; // Potensi kenaikan jangka pendek ke resistance (%)
+  riskPercent?: number; // Toleransi cut loss / risiko (%)
   swingSignal?: string;
   swingSignalBadge?: string;
   signalTags?: { label: string; badge: string; tooltip: string }[];
@@ -65,7 +69,7 @@ export async function GET(request: Request) {
 
     // Kurs USDIDR untuk normalisasi emiten pembukuan USD (seperti ADRO, PTRO, MEDC)
     const fxQuote = await yahooFinance.quote('USDIDR=X').catch(() => null);
-    const usdIdrRate = fxQuote?.regularMarketPrice || 16200;
+    const usdIdrRate = fxQuote?.regularMarketPrice || null;
 
     const now = new Date();
     const past = new Date();
@@ -78,12 +82,19 @@ export async function GET(request: Request) {
     const allQuotes = await yahooFinance.quote(allSymbols).catch(() => []);
 
     if (mode === 'swing') {
-      // Filter: Saham aktif transaksi, harga >= Rp 50, Market Cap >= MIN_MARKET_CAP, turnover >= 500 Juta, EXCLUDE raksasa defensif & Anti-FOMO (> +8.0%)
+      // Filter: Saham aktif transaksi, harga >= Rp 50, Market Cap >= MIN_MARKET_CAP, turnover >= 500 Juta, EXCLUDE suspended/raksasa defensif & Anti-FOMO (> +8.0%)
       const activeSwings = allQuotes.filter((q: any) => {
         const price = q.regularMarketPrice || 0;
         const volume = q.regularMarketVolume || 0;
         const turnover = price * volume;
         const changePercent = q.regularMarketChangePercent || 0;
+        const avgVol10D = q.averageDailyVolume10Day || 0;
+
+        // Filter Saham Suspended / Tidak Aktif:
+        if (!q.regularMarketTime) return false;
+        const marketTimeDiffDays = (Date.now() - new Date(q.regularMarketTime).getTime()) / (1000 * 3600 * 24);
+        if (marketTimeDiffDays > 5) return false; // Exclude jika tidak ada transaksi > 5 hari (Suspended/Halt)
+        if (avgVol10D <= 0) return false; // Exclude jika rata-rata volume 10 hari 0
 
         if (price < 50) return false; // Filter saham penny di bawah Rp 50
         if ((q.marketCap || 0) < MIN_MARKET_CAP) return false;
@@ -125,6 +136,12 @@ export async function GET(request: Request) {
       );
 
       // 2. Saham sehat lainnya dari seluruh IDX yang lolos filter Market Cap dan kriteria fundamental
+      const normalizedPBV = (q: (typeof allQuotes)[number]) => {
+        const { bvps } = quoteFundamentals({
+          financialCurrency: q.financialCurrency, bookValue: q.bookValue,
+        }, usdIdrRate);
+        return bvps && bvps > 0 && q.regularMarketPrice ? q.regularMarketPrice / bvps : null;
+      };
       const broadMatches = allQuotes.filter((q: any) => {
         if (investSet.has(q.symbol)) return false;
         if (!q.regularMarketPrice || q.regularMarketPrice < 50) return false;
@@ -132,7 +149,8 @@ export async function GET(request: Request) {
         if (!q.regularMarketVolume || q.regularMarketVolume < 10000) return false;
         if (!q.epsTrailingTwelveMonths || q.epsTrailingTwelveMonths <= 0) return false;
         if (!q.trailingPE || q.trailingPE < 1.5 || q.trailingPE > 35) return false;
-        if (!q.priceToBook || q.priceToBook < 0.15 || q.priceToBook > 6) return false;
+        const pbv = normalizedPBV(q);
+        if (!pbv || pbv < 0.15 || pbv > 6) return false;
         return true;
       });
 
@@ -140,8 +158,8 @@ export async function GET(request: Request) {
       broadMatches.sort((a: any, b: any) => {
         const yieldA = a.trailingAnnualDividendYield || 0;
         const yieldB = b.trailingAnnualDividendYield || 0;
-        const scoreA = (a.trailingPE || 15) * Math.sqrt(a.priceToBook || 1) / (1 + yieldA * 2);
-        const scoreB = (b.trailingPE || 15) * Math.sqrt(b.priceToBook || 1) / (1 + yieldB * 2);
+        const scoreA = (a.trailingPE || 15) * Math.sqrt(normalizedPBV(a) || 1) / (1 + yieldA * 2);
+        const scoreB = (b.trailingPE || 15) * Math.sqrt(normalizedPBV(b) || 1) / (1 + yieldB * 2);
         return scoreA - scoreB;
       });
 
@@ -157,9 +175,9 @@ export async function GET(request: Request) {
           const past90d = new Date();
           past90d.setDate(now.getDate() - 90);
 
-          // Untuk mode invest, chartDaily tidak diperlukan (hemat bandwidth & waktu)
+          // Untuk mode invest, sertakan events: 'div' pada chartMonthly untuk mendeteksi frekuensi dividen
           const [chartMonthly, chartDaily] = await Promise.all([
-            yahooFinance.chart(ticker, { period1: past, interval: '1mo' }).catch(() => null),
+            yahooFinance.chart(ticker, { period1: past, interval: '1mo', events: 'div' }).catch(() => null),
             mode === 'swing'
               ? yahooFinance.chart(ticker, { period1: past90d, interval: '1d' }).catch(() => null)
               : Promise.resolve(null),
@@ -171,49 +189,10 @@ export async function GET(request: Request) {
           // Filter anti-gorengan: hanya saham dengan Market Cap >= MIN_MARKET_CAP
           if (!price || marketCap < MIN_MARKET_CAP) return null;
 
-          let eps = quote.epsTrailingTwelveMonths || null;
-          let bookValue = quote.bookValue || null;
-
-          // Normalisasi jika emiten mencatatkan pembukuan dalam USD
-          if (quote.financialCurrency === 'USD') {
-            if (bookValue && bookValue < 50) {
-              bookValue = bookValue * usdIdrRate;
-            }
-          }
-
-          const monthlyQuotes = chartMonthly?.quotes || [];
-          const histPEs: number[] = [];
-          const histPBVs: number[] = [];
-
-          monthlyQuotes.forEach((item: any) => {
-            const p = item.close;
-            if (p && p > 0) {
-              if (eps && eps > 0) histPEs.push(p / eps);
-              if (bookValue && bookValue > 0) histPBVs.push(p / bookValue);
-            }
-          });
-
-          const peStats = calculateStats(histPEs);
-          const pbvStats = calculateStats(histPBVs);
-
-          const perMean = peStats.mean > 0 ? peStats.mean : quote.trailingPE ? quote.trailingPE * 1.15 : 15;
-          const pbvMean = pbvStats.mean > 0 ? pbvStats.mean : quote.priceToBook ? quote.priceToBook * 1.1 : 2.0;
-
-          const perFair = eps && eps > 0 ? eps * perMean : null;
-          const pbvFair = bookValue && bookValue > 0 ? bookValue * pbvMean : null;
-
-          // Gunakan rumus harga wajar yang identik 100% dengan panel detail saham:
-          let fairPrice: number | null = null;
-          if (perFair && pbvFair) {
-            fairPrice = (perFair + pbvFair) / 2;
-          } else {
-            fairPrice = perFair || pbvFair;
-          }
-
-          const mos =
-            fairPrice && fairPrice > 0
-              ? ((fairPrice - price) / fairPrice) * 100
-              : 0;
+          const { eps, bvps: bookValue } = quoteFundamentals(quote, usdIdrRate);
+          const valuation = calculateFundamentalValuation({ price, eps, bvps: bookValue });
+          const mos = valuation.marginOfSafety;
+          if (mode !== 'swing' && mos === null) return null;
 
           // Format Market Cap dalam Triliun Rupiah (T)
           const triliun = marketCap / 1_000_000_000_000;
@@ -226,10 +205,46 @@ export async function GET(request: Request) {
             divYield = rawYield < 1 ? rawYield * 100 : rawYield;
           }
 
-          const trailingPE = quote.trailingPE || null;
-          let currentPBV = quote.priceToBook || null;
-          if (quote.financialCurrency === 'USD' && bookValue && bookValue > 0) {
-            currentPBV = price / bookValue;
+          const trailingPE = valuation.per.current;
+          const currentPBV = valuation.pbv.current;
+
+          // Hitung frekuensi dividen per tahun berdasarkan histori riil
+          let payoutsPerYear: number | null = null;
+          let payoutFrequencyText: string | null = null;
+          const divEvents = chartMonthly?.events?.dividends;
+          if (divEvents && divEvents.length > 0) {
+            const byYear: Record<number, number> = {};
+            divEvents.forEach((d: any) => {
+              const y = new Date(d.date).getFullYear();
+              if (y) byYear[y] = (byYear[y] || 0) + 1;
+            });
+
+            const currentYear = now.getFullYear();
+            const distinctYears = Object.keys(byYear).map(Number).sort((a, b) => b - a);
+            const completedYears = distinctYears.filter((y) => y < currentYear);
+
+            if (completedYears.length > 0) {
+              const recentCompleted = completedYears.slice(0, 3);
+              const totalPayouts = recentCompleted.reduce((sum, y) => sum + byYear[y], 0);
+              const avg = totalPayouts / recentCompleted.length;
+              payoutsPerYear = Math.round(avg);
+            } else if (distinctYears.length > 0) {
+              payoutsPerYear = byYear[distinctYears[0]] || 1;
+            }
+
+            if (payoutsPerYear !== null && payoutsPerYear > 0) {
+              if (payoutsPerYear === 1) {
+                payoutFrequencyText = '1x / thn';
+              } else if (payoutsPerYear === 2) {
+                payoutFrequencyText = '2x / thn';
+              } else if (payoutsPerYear === 3) {
+                payoutFrequencyText = '3x / thn';
+              } else if (payoutsPerYear >= 4) {
+                payoutFrequencyText = `${payoutsPerYear}x / thn`;
+              } else {
+                payoutFrequencyText = `${payoutsPerYear}x / thn`;
+              }
+            }
           }
 
           // Kalkulasi Indikator Swing & Momentum
@@ -276,9 +291,13 @@ export async function GET(request: Request) {
             const todayVol = dailyQuotes[dailyQuotes.length - 1].volume || 0;
             volSpike = avgVol > 0 ? Math.round((todayVol / avgVol) * 10) / 10 : 1;
 
-            // Resistance 20D
+            // Resistance 20D & Support 20D
             const resistance = Math.max(...last20.map((q: any) => q.high || q.close));
+            const support = Math.min(...last20.map((q: any) => q.low || q.close));
             swingPotential = resistance > price ? Math.round(((resistance - price) / price) * 1000) / 10 : 5.0;
+            const slCandidate = Math.min(Math.round(price * 0.96), Math.round(support * 0.98));
+            const stopLoss = slCandidate < price ? slCandidate : Math.round(price * 0.95);
+            const riskPercent = Math.round(Math.abs((price - stopLoss) / price) * 1000) / 10;
 
             if (price > (ma20 || 0)) {
               trend = 'uptrend';
@@ -353,8 +372,10 @@ export async function GET(request: Request) {
               per: trailingPE ? Math.round(trailingPE * 10) / 10 : null,
               pbv: currentPBV ? Math.round(currentPBV * 100) / 100 : null,
               dividendYield: divYield ? Math.round(divYield * 10) / 10 : null,
-              marginOfSafety: Math.round(mos * 10) / 10,
-              status: mos >= 15 ? 'undervalued' : mos <= -15 ? 'expensive' : 'fair',
+              payoutsPerYear,
+              payoutFrequencyText,
+              marginOfSafety: mos,
+              status: valuation.status,
               rsi,
               ma5: ma5 ? Math.round(ma5) : null,
               ma10: ma10 ? Math.round(ma10) : null,
@@ -364,6 +385,7 @@ export async function GET(request: Request) {
               volSpike,
               trend,
               swingPotential,
+              riskPercent,
               swingSignal,
               swingSignalBadge,
               signalTags: activeTags,
@@ -379,8 +401,10 @@ export async function GET(request: Request) {
               per: trailingPE ? Math.round(trailingPE * 10) / 10 : null,
               pbv: currentPBV ? Math.round(currentPBV * 100) / 100 : null,
               dividendYield: divYield ? Math.round(divYield * 10) / 10 : null,
-              marginOfSafety: Math.round(mos * 10) / 10,
-              status: mos >= 15 ? 'undervalued' : mos <= -15 ? 'expensive' : 'fair',
+              payoutsPerYear,
+              payoutFrequencyText,
+              marginOfSafety: mos,
+              status: valuation.status,
             };
           }
 
@@ -425,7 +449,7 @@ export async function GET(request: Request) {
       stocks.sort((a, b) => {
         const getInvestScore = (s: ScreenerStock) => {
           // 1. Margin of Safety (0 - 100)
-          const mosPart = Math.min(100, Math.max(-50, s.marginOfSafety)) * 0.50;
+          const mosPart = Math.min(100, Math.max(-50, s.marginOfSafety ?? -50)) * 0.50;
           
           // 2. Diskon PBV: saham dengan PBV di bawah 1.0 atau rendah mendapat skor ekstra
           const pbv = s.pbv || 2.0;

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import YahooFinance from 'yahoo-finance2';
+import { calculateFundamentalValuation, quoteFundamentals } from '@/lib/valuation';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey', 'ripHistorical'] });
 
@@ -67,7 +68,7 @@ export async function GET(request: Request) {
     const mode = searchParams.get('mode') === 'swing' ? 'swing' : 'invest';
 
     const fxQuote = await yahooFinance.quote('USDIDR=X').catch(() => null);
-    const usdIdrRate = fxQuote?.regularMarketPrice || 16200;
+    const usdIdrRate = fxQuote?.regularMarketPrice || null;
 
     // Ambil data pergerakan IHSG (^JKSE) secara realtime & akurat
     let ihsgData: IhsgData = {
@@ -129,7 +130,9 @@ export async function GET(request: Request) {
       const allSymbols = (idxTickers as string[]).map((t) => `${t}.JK`);
       const allQuotes = await yahooFinance.quote(allSymbols).catch(() => []);
 
-      // 2. Filter Anti-Saham Tidur, Anti-Penny Trap, & Anti-FOMO:
+      // 2. Filter Anti-Saham Tidur, Suspended, Anti-Penny Trap, & Anti-FOMO:
+      // - Saham aktif ditransaksikan (regularMarketTime maksimal 5 hari terakhir, mengecualikan saham suspensi/delisting)
+      // - averageDailyVolume10Day > 0 (mengecualikan saham yang dibekukan bursa)
       // - Harga minimal Rp 50 (menghindari saham gocap / FCA / jebakan Rp 1 - 25 seperti MKNT)
       // - Volume minimal 100.000 lembar & Nilai Transaksi harian minimal Rp 500 Juta agar likuid dan aman diexit
       // - Exclude saham raksasa defensif lambat
@@ -139,6 +142,14 @@ export async function GET(request: Request) {
         const volume = q.regularMarketVolume || 0;
         const turnover = price * volume;
         const changePercent = q.regularMarketChangePercent || 0;
+        const avgVol10D = q.averageDailyVolume10Day || 0;
+
+        // Filter Saham Suspended / Tidak Aktif Berbulan-bulan:
+        // regularMarketTime menunjukkan kapan transaksi terakhir terjadi di bursa
+        if (!q.regularMarketTime) return false;
+        const marketTimeDiffDays = (Date.now() - new Date(q.regularMarketTime).getTime()) / (1000 * 3600 * 24);
+        if (marketTimeDiffDays > 5) return false; // Exclude jika tidak ada transaksi > 5 hari (Suspended/Halt)
+        if (avgVol10D <= 0) return false; // Exclude jika rata-rata volume 10 hari 0 (Suspensi bursa)
 
         if (price < 50) return false; // Filter saham penny / papan pemantauan khusus (FCA) di bawah Rp 50
         if (DEFENSIVE_BIG_CAPS.has(q.symbol)) return false; // Exclude BBCA, BBRI, BMRI, BBNI, TLKM, ASII, dll
@@ -179,44 +190,16 @@ export async function GET(request: Request) {
     const results = await Promise.all(
       targetTickers.map(async ({ ticker, quote }) => {
         try {
-          const [chartData, chartDaily] = await Promise.all([
-            yahooFinance.chart(ticker, { period1: past, interval: '1mo' }).catch(() => null),
-            yahooFinance.chart(ticker, { period1: past90d, interval: '1d' }).catch(() => null),
-          ]);
+          const chartDaily = await yahooFinance
+            .chart(ticker, { period1: past90d, interval: '1d' })
+            .catch(() => null);
 
           const price = quote.regularMarketPrice || quote.currentPrice;
           if (!price) return null;
 
-          let eps = quote.epsTrailingTwelveMonths || null;
-          let bookValue = quote.bookValue || null;
-
-          if (quote.financialCurrency === 'USD') {
-            if (bookValue && bookValue < 50) {
-              bookValue = bookValue * usdIdrRate;
-            }
-          }
-
-          const quotes = chartData?.quotes || [];
-          const histPEs: number[] = [];
-          const histPBVs: number[] = [];
-          quotes.forEach((item: any) => {
-            const p = item.close;
-            if (p && p > 0) {
-              if (eps && eps > 0) histPEs.push(p / eps);
-              if (bookValue && bookValue > 0) histPBVs.push(p / bookValue);
-            }
-          });
-
-          const peStats = calculateStats(histPEs);
-          const pbvStats = calculateStats(histPBVs);
-          const perMean = peStats.mean > 0 ? peStats.mean : quote.trailingPE ? quote.trailingPE * 1.15 : 15;
-          const pbvMean = pbvStats.mean > 0 ? pbvStats.mean : quote.priceToBook ? quote.priceToBook * 1.1 : 2.0;
-
-          const perFair = eps && eps > 0 ? eps * perMean : null;
-          const pbvFair = bookValue && bookValue > 0 ? bookValue * pbvMean : null;
-          const fairPrice = perFair && pbvFair ? (perFair + pbvFair) / 2 : perFair || pbvFair;
-
-          const mos = fairPrice && fairPrice > 0 ? ((fairPrice - price) / fairPrice) * 100 : 0;
+          const { eps, bvps: bookValue } = quoteFundamentals(quote, usdIdrRate);
+          const valuation = calculateFundamentalValuation({ price, eps, bvps: bookValue });
+          const mos = valuation.marginOfSafety;
 
           // Hitung Dividend Yield
           let divYield: number | null = null;
@@ -230,8 +213,8 @@ export async function GET(request: Request) {
           const distanceFrom52wLow = Math.round(((price - low52) / low52) * 1000) / 10;
 
           const changePercent = quote.regularMarketChangePercent || 0;
-          const trailingPE = quote.trailingPE ? Math.round(quote.trailingPE * 10) / 10 : null;
-          const priceToBook = quote.priceToBook ? Math.round(quote.priceToBook * 100) / 100 : null;
+          const trailingPE = valuation.per.current === null ? null : Number(valuation.per.current.toFixed(1));
+          const priceToBook = valuation.pbv.current === null ? null : Number(valuation.pbv.current.toFixed(2));
           const marketCap = quote.marketCap || 0;
           const marketCapFormatted = `Rp ${(marketCap / 1_000_000_000_000).toFixed(1)} T`;
 
@@ -299,7 +282,7 @@ export async function GET(request: Request) {
             per: trailingPE,
             pbv: priceToBook,
             dividendYield: divYield,
-            marginOfSafety: Math.round(mos * 10) / 10,
+            marginOfSafety: mos,
             distanceFrom52wLow,
             rsi,
             volSpike,
@@ -334,8 +317,8 @@ export async function GET(request: Request) {
         dailyPicks.push({
           ...s,
           category: 'volume-breakout',
-          categoryLabel: '🚀 Volume Breakout',
-          highlightReason: `Volume transaksi meledak ${s.volSpike}x rata-rata 20 hari (Naik +${s.changePercent.toFixed(1)}%). Indikasi akumulasi bandar/institusi aktif.`,
+          categoryLabel: 'Lonjakan volume',
+          highlightReason: `Volume transaksi mencapai ${s.volSpike} kali rata-rata 20 sesi. Harga berubah ${s.changePercent.toFixed(1)}% hari ini.`,
           tagColor: 'bg-indigo-100 text-indigo-800 border-indigo-300',
         });
       });
@@ -348,8 +331,8 @@ export async function GET(request: Request) {
         dailyPicks.push({
           ...s,
           category: 'swing-rebound',
-          categoryLabel: '🟢 Oversold Pantulan',
-          highlightReason: `RSI(14) hanya ${s.rsi} (sangat jenuh jual). Ruang upside rebound ke resistance terdekat: +${s.swingPotential}%.`,
+          categoryLabel: 'RSI rendah',
+          highlightReason: `RSI 14 sesi berada di ${s.rsi}. Jarak harga sekarang ke resistance sebesar ${s.swingPotential}%.`,
           tagColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
         });
       });
@@ -362,8 +345,8 @@ export async function GET(request: Request) {
         dailyPicks.push({
           ...s,
           category: 'momentum-runner',
-          categoryLabel: '⚡ Momentum Uptrend',
-          highlightReason: `Bertengger di atas garis MA20 dengan kenaikan +${s.changePercent.toFixed(1)}% hari ini. Potensi cuan jangka pendek cepat berlanjut.`,
+          categoryLabel: 'Di atas rata-rata',
+          highlightReason: `Harga naik ${s.changePercent.toFixed(1)}% hari ini dan berada di atas rata-rata penutupan 20 sesi.`,
           tagColor: 'bg-amber-100 text-amber-800 border-amber-300',
         });
       });
@@ -376,8 +359,8 @@ export async function GET(request: Request) {
         dailyPicks.push({
           ...s,
           category: 'rebound-momentum',
-          categoryLabel: '🎯 Target Swing',
-          highlightReason: `Potensi kenaikan ke resistance 20 hari +${s.swingPotential}%. Cocok untuk swing buy on weakness.`,
+          categoryLabel: 'Jarak ke resistance',
+          highlightReason: `Harga tertinggi dalam 20 sesi terakhir berada ${s.swingPotential}% di atas harga sekarang.`,
           tagColor: 'bg-teal-100 text-teal-800 border-teal-300',
         });
       });
@@ -387,14 +370,14 @@ export async function GET(request: Request) {
       // ==========================================
 
       // 1. Kategori: Diskon Valuasi Terbesar (Super Undervalued)
-      const sortedByMoS = [...validStocks].sort((a, b) => b.marginOfSafety - a.marginOfSafety);
-      const topUndervalued = sortedByMoS.filter((s) => s.marginOfSafety >= 20).slice(0, 2);
+      const sortedByMoS = [...validStocks].sort((a, b) => (b.marginOfSafety ?? -Infinity) - (a.marginOfSafety ?? -Infinity));
+      const topUndervalued = sortedByMoS.filter((s) => (s.marginOfSafety ?? 0) >= 20).slice(0, 2);
       topUndervalued.forEach((s) => {
         dailyPicks.push({
           ...s,
           category: 'super-undervalued',
-          categoryLabel: 'Diskon Jumbo (Undervalued)',
-          highlightReason: `Margin of Safety +${s.marginOfSafety}%. Harga saat ini jauh di bawah rata-rata historis 5 tahun.`,
+          categoryLabel: 'Diskon harga',
+          highlightReason: `Harga pasar berada ${s.marginOfSafety}% di bawah estimasi nilai wajar.`,
           tagColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
         });
       });
@@ -408,38 +391,38 @@ export async function GET(request: Request) {
         dailyPicks.push({
           ...s,
           category: 'high-dividend',
-          categoryLabel: 'Dividen Jumbo',
-          highlightReason: `Yield dividen ${s.dividendYield}% per tahun. Cashflow pasif tinggi untuk investor income.`,
+          categoryLabel: 'Imbal hasil dividen',
+          highlightReason: `Dividen tahunan setara dengan ${s.dividendYield}% dari harga saham saat ini.`,
           tagColor: 'bg-indigo-100 text-indigo-800 border-indigo-300',
         });
       });
 
       // 3. Kategori: Rebound Hari Ini (Momentum + Undervalued)
       const reboundPicks = validStocks
-        .filter((s) => s.changePercent >= 1.5 && s.marginOfSafety > 10 && !dailyPicks.some((p) => p.ticker === s.ticker))
+        .filter((s) => s.changePercent >= 1.5 && (s.marginOfSafety ?? 0) > 10 && !dailyPicks.some((p) => p.ticker === s.ticker))
         .sort((a, b) => b.changePercent - a.changePercent)
         .slice(0, 2);
       reboundPicks.forEach((s) => {
         dailyPicks.push({
           ...s,
           category: 'rebound-momentum',
-          categoryLabel: 'Rebound Hijau Hari Ini',
-          highlightReason: `Naik +${s.changePercent.toFixed(1)}% hari ini dengan valuasi yang masih tergolong murah (MoS +${s.marginOfSafety}%).`,
+          categoryLabel: 'Harga naik',
+          highlightReason: `Harga naik ${s.changePercent.toFixed(1)}% hari ini dan masih ${s.marginOfSafety}% di bawah estimasi nilai wajar.`,
           tagColor: 'bg-teal-100 text-teal-800 border-teal-300',
         });
       });
 
       // 4. Kategori: Dekat Bottom 52 Minggu (Oversold Bluechip)
       const oversoldPicks = validStocks
-        .filter((s) => s.distanceFrom52wLow <= 12 && s.marginOfSafety > 10 && !dailyPicks.some((p) => p.ticker === s.ticker))
+        .filter((s) => s.distanceFrom52wLow <= 12 && (s.marginOfSafety ?? 0) > 10 && !dailyPicks.some((p) => p.ticker === s.ticker))
         .sort((a, b) => a.distanceFrom52wLow - b.distanceFrom52wLow)
         .slice(0, 2);
       oversoldPicks.forEach((s) => {
         dailyPicks.push({
           ...s,
           category: 'oversold-bluechip',
-          categoryLabel: 'Dekat Dasar (52W Low)',
-          highlightReason: `Hanya berjarak ${s.distanceFrom52wLow}% dari harga terendah 1 tahunnya. Potensi downside sudah terbatas.`,
+          categoryLabel: 'Dekat titik terendah',
+          highlightReason: `Harga sekarang berjarak ${s.distanceFrom52wLow}% dari harga terendah dalam 52 minggu.`,
           tagColor: 'bg-amber-100 text-amber-800 border-amber-300',
         });
       });
@@ -450,15 +433,15 @@ export async function GET(request: Request) {
       dailyPicks.forEach((p) => {
         if (ihsgData.status === 'bearish') {
           if (p.changePercent >= 7.0) {
-            p.ihsgWarning = '⚠️ IHSG Sedang Lemah: Saham sudah naik tinggi, sangat rawan terkena profit taking / ditarik turun!';
+            p.ihsgWarning = 'Saham naik setidaknya 7% saat IHSG melemah.';
           } else if (p.changePercent >= 2.0) {
-            p.ihsgWarning = '⚠️ IHSG Melemah: Kenaikan tertahan sentimen pasar. Prioritaskan kunci cuan dekat resistance.';
+            p.ihsgWarning = 'Saham naik setidaknya 2% saat IHSG melemah.';
           } else if (p.changePercent > 0) {
-            p.ihsgWarning = '🛡️ Tahan Banting: Bertahan hijau saat IHSG memerah (Relative Strength positif).';
+            p.ihsgWarning = 'Saham naik saat IHSG melemah.';
           }
         } else if (ihsgData.status === 'bullish') {
           if (p.changePercent >= 3.0) {
-            p.ihsgWarning = '🔥 IHSG Kuat: Didukung arus modal bursa yang positif untuk rally lanjutan.';
+            p.ihsgWarning = 'Saham naik setidaknya 3% saat IHSG menguat.';
           }
         }
       });

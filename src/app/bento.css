@@ -1,0 +1,102 @@
+.bento {
+  display:grid;
+  grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:16px;
+}
+.bento > * {grid-column:1/-1;min-width:0}
+.bento[aria-busy=true] > :not(#market-list) {opacity:.65;pointer-events:none}
+.tile,#quarterly {
+  border:1px solid #303137;
+  border-radius:8px;
+  background:#18181b;
+  padding:clamp(16px,2vw,24px);
+}
+.tile h3 {color:white;font-weight:600}
+.tile .hint,.ratio p,.indicator dd:last-child {font-size:14px;line-height:1.55;color:#b5b6c1}
+.tile .hint {margin:6px 0 16px}
+.bento .snapshot {display:flex;flex-direction:column}
+.price-view > div {height:100%}
+.insights {margin-top:auto;padding-top:18px}
+.insights button {
+  width:100%;display:flex;align-items:center;gap:12px;padding:13px 0;
+  border-top:1px solid #303137;text-align:left;font-size:14px;color:#d3d4dc;
+}
+.insights button:last-child {padding-bottom:0}
+.insights button:hover,.insights button[aria-expanded=true] {color:#aab5ff}
+.insights button span,.insights button svg:only-child {margin-left:auto}
+.insights button span {font:500 14px var(--font-mono);color:white}
+.insights button[aria-expanded=true] svg {transform:rotate(180deg)}
+.ratio {display:flex;flex-direction:column}
+.ratio strong {font:500 26px var(--font-mono);margin:12px 0 8px;letter-spacing:-1px}
+.ratio p {margin-bottom:18px}
+.ratio footer,.tile-heading {display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.ratio footer {border-top:1px solid #303137;padding-top:14px;margin-top:auto;color:#b5b6c1;font-size:13px}
+.ratio footer :is(a,span) {display:flex;align-items:center;gap:6px;font:500 14px var(--font-mono);color:#fff}
+.ratio footer a {color:#aab5ff}
+.ratio footer a:hover {text-decoration:underline}
+.tile-heading {border-bottom:1px solid #303137;padding-bottom:16px}
+.tile-heading span {font-size:12px;font-weight:500;border-radius:5px;padding:5px 9px}
+.diagnostics dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;padding-top:18px}
+.indicator dt {color:#d3d4dc;font-size:13px;font-weight:500}
+.indicator dd:first-of-type {font:500 clamp(16px,1.35vw,20px) var(--font-mono);margin:5px 0;letter-spacing:-.04em}
+.indicator dd:last-child {font-size:13px}
+#quarterly th,#quarterly td {padding:10px 12px}
+#quarterly td {font-family:var(--font-mono)}
+#quarterly tbody tr:hover > * {background:#22232c}
+#dividends table {min-width:440px}
+#dividends th {font-weight:500}
+#dividends td:first-child {white-space:nowrap}
+#market-list {display:flex;flex-direction:column;gap:12px;min-width:0}
+#market-list > div:last-child {flex:1;min-width:0}
+#market-list button {min-height:32px}
+#market-list .tool-tabs button {min-height:40px}
+@media(min-width:960px) {
+  .bento .snapshot {grid-column:span 5}
+  .bento .price-view {grid-column:span 7}
+  .bento .ratio {grid-column:span 4}
+  .bento .half,.bento .diagnostics {grid-column:span 6}
+  .bento .diagnostics:not(:has(+ .diagnostics)):not(.diagnostics + .diagnostics) {grid-column:1/-1}
+  .bento .metrics dd {font-size:clamp(16px,1.5vw,21px)}
+  .bento .issuer h2,.bento .quote strong {font-size:clamp(17px,1.65vw,23px)}
+  .bento .issuer p {font-size:13px}
+}
+@media(min-width:720px) and (max-width:959px) {
+  .bento .ratio {grid-column:span 4}
+}
+@media(max-width:540px) {
+  .bento {gap:12px}
+  .bento .ratio {display:grid;grid-template-columns:1fr auto;column-gap:8px;align-items:baseline}
+  .ratio strong {font-size:19px;margin:0}
+  .ratio p,.ratio footer {grid-column:1/-1}
+  .ratio p {font-size:13px;margin:6px 0 12px}
+  .ratio footer {padding-top:10px}
+  .diagnostics dl {grid-template-columns:1fr;gap:14px}
+  .indicator {display:grid;grid-template-columns:1fr auto;align-items:baseline;column-gap:6px}
+  .indicator dd:first-of-type {font-size:14px;margin:0 0 3px}
+  .indicator dd:last-child {grid-column:1/-1}
+  #market-list > div:last-child {padding:14px}
+  #quarterly th,#quarterly td {padding:9px 8px}
+  #quarterly th:first-child {min-width:115px}
+}
+
+.chart-period {gap:8px;flex-wrap:wrap}
+.price-view h3 {white-space:nowrap}
+.price-view h3 + button {min-height:32px}
+#dividends .hint {margin-bottom:10px}
+@media(max-width:959px) {
+  .bento .formula-detail,.bento .score-detail {grid-row:2}
+}
+@media(max-width:540px) {
+  #dividends table {min-width:0}
+  #dividends thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  #dividends tbody tr {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px 0;border-color:#303137}
+  #dividends td {padding:0;text-align:left}
+  #dividends td:nth-child(even) {text-align:right}
+  #dividends td::before {content:attr(data-title);display:block;color:#a1a1aa;font:400 12px/1.6 var(--font-sans)}
+  .dividend-target .flex:has(> .relative.flex-1) {flex-direction:column;align-items:stretch}
+  .dividend-target .flex.justify-between {flex-wrap:wrap;gap:4px}
+  .dividend-target .font-mono {white-space:nowrap}
+  .chart-period > div {order:3;width:100%;justify-content:space-between}
+  .price-view .flex:has(> h3) {flex-wrap:wrap}
+  .price-view .flex:has(> button[aria-pressed]) {gap:4px}
+}

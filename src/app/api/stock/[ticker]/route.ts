@@ -1,15 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import YahooFinance from 'yahoo-finance2';
+import { calculateFundamentalValuation, quoteFundamentals } from '@/lib/valuation';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey', 'ripHistorical'] });
-
-function calculateStats(values: number[]) {
-  const valid = values.filter((v) => v !== null && !isNaN(v) && v > 0);
-  if (valid.length === 0) return { mean: 0, std: 0 };
-  const mean = valid.reduce((a, b) => a + b, 0) / valid.length;
-  const variance = valid.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / valid.length;
-  return { mean, std: Math.sqrt(variance) };
-}
 
 export async function GET(
   request: NextRequest,
@@ -34,47 +27,21 @@ export async function GET(
     const financialCurrency = quote.financialCurrency || 'IDR';
 
     // Periksa apakah laporan keuangan emiten menggunakan USD (seperti PTRO, ADRO, MEDC, ITMG)
-    let usdRate = 1;
+    let usdRate: number | null = 1;
     if (financialCurrency === 'USD') {
       try {
         const usdQuote = await yahooFinance.quote('USDIDR=X');
-        usdRate = usdQuote.regularMarketPrice || usdQuote.currentPrice || 16000;
+        usdRate = usdQuote.regularMarketPrice || usdQuote.currentPrice || null;
       } catch (e) {
-        usdRate = 16000;
+        usdRate = null;
       }
     }
 
-    let trailingPE = quote.trailingPE || null;
-    let priceToBook = quote.priceToBook || null;
-    let eps = quote.epsTrailingTwelveMonths || null;
-    let bookValue = quote.bookValue || null;
-
-    // Normalisasi jika emiten mencatatkan BV/EPS dalam USD tapi harga saham dalam IDR (seperti ITMG, ADRO, MEDC, PTRO)
-    if (financialCurrency === 'USD' || (priceToBook && priceToBook > 100)) {
-      if (bookValue && bookValue < 50) {
-        const bvpsIdr = bookValue * usdRate;
-        priceToBook = currentPrice / bvpsIdr;
-        bookValue = bvpsIdr;
-      }
-      if (eps && eps < 10 && trailingPE && trailingPE > 500) {
-        const epsIdr = eps * usdRate;
-        trailingPE = currentPrice / epsIdr;
-        eps = epsIdr;
-      }
-    }
-
-    if (priceToBook && priceToBook > 500 && bookValue && bookValue < 50) {
-      const adjustedBV = bookValue * (usdRate > 1 ? usdRate : 16000);
-      priceToBook = currentPrice / adjustedBV;
-      bookValue = adjustedBV;
-    }
-
-    if (!eps && trailingPE && currentPrice) {
-      eps = currentPrice / trailingPE;
-    }
-    if (!bookValue && priceToBook && currentPrice) {
-      bookValue = currentPrice / priceToBook;
-    }
+    const { eps, bvps: bookValue } = quoteFundamentals({
+      epsTrailingTwelveMonths: quote.epsTrailingTwelveMonths,
+      bookValue: quote.bookValue,
+      financialCurrency,
+    }, usdRate);
 
     // Ambil histori harga 5 tahun & dividen
     const endDate = new Date();
@@ -82,7 +49,8 @@ export async function GET(
     startDate.setFullYear(endDate.getFullYear() - 5);
 
     let historical: any[] = [];
-    let dividendHistory: { date: string; amount: number }[] = [];
+    let dividendHistory: { date: string; amount: number; cumDate?: string | null; cumPrice?: number | null; yieldOnCum?: number | null }[] = [];
+    let dividendEventsRaw: { date: string | Date; amount: number }[] = [];
 
     try {
       const chartData = await yahooFinance.chart(ticker, {
@@ -97,6 +65,7 @@ export async function GET(
       }
 
       if (chartData && chartData.events && chartData.events.dividends) {
+        dividendEventsRaw = chartData.events.dividends as any[];
         dividendHistory = chartData.events.dividends
           .map((d: any) => {
             const exDateTime = new Date(d.date).getTime();
@@ -333,24 +302,11 @@ export async function GET(
       console.warn(`Financial health query error for ${ticker}`);
     }
 
-    const histPEs: number[] = [];
-    const histPBVs: number[] = [];
-
-    if (historical && historical.length > 0) {
-      historical.forEach((h) => {
-        if (h.close && eps && eps > 0) histPEs.push(h.close / eps);
-        if (h.close && bookValue && bookValue > 0) histPBVs.push(h.close / bookValue);
-      });
-    }
-
-    const peStats = calculateStats(histPEs);
-    const pbvStats = calculateStats(histPBVs);
-
-    const perMean = peStats.mean > 0 ? peStats.mean : trailingPE ? trailingPE * 1.15 : 15;
-    const perStd = peStats.std > 0 ? peStats.std : perMean * 0.25;
-
-    const pbvMean = pbvStats.mean > 0 ? pbvStats.mean : priceToBook ? priceToBook * 1.1 : 2.0;
-    const pbvStd = pbvStats.std > 0 ? pbvStats.std : pbvMean * 0.25;
+    const valuation = calculateFundamentalValuation({
+      price: currentPrice,
+      eps,
+      bvps: bookValue,
+    });
 
     // Dividend Yield & Rate
     // Yahoo kadang mengembalikan trailingAnnualDividendYield dalam bentuk desimal (0.074) atau rasio mikro jika currency mismatch (USD vs IDR)
@@ -388,6 +344,46 @@ export async function GET(
       dividendRate = dividendHistory[0].amount;
     }
 
+    // Hitung frekuensi pembagian dividen per tahun berdasarkan histori riil 3-5 tahun terakhir
+    let payoutsPerYear: number | null = null;
+    let payoutFrequencyText: string | null = null;
+    if (dividendEventsRaw && dividendEventsRaw.length > 0) {
+      const byYear: Record<number, number> = {};
+      dividendEventsRaw.forEach((d: any) => {
+        const y = new Date(d.date).getFullYear();
+        if (y) byYear[y] = (byYear[y] || 0) + 1;
+      });
+
+      const currentYear = endDate.getFullYear();
+      const distinctYears = Object.keys(byYear).map(Number).sort((a, b) => b - a);
+      // Prioritaskan tahun-tahun penuh sebelumnya agar tidak terdistorsi tahun berjalan yang belum tutup buku
+      const completedYears = distinctYears.filter((y) => y < currentYear);
+
+      if (completedYears.length > 0) {
+        // Ambil maksimal 3 tahun penuh terakhir
+        const recentCompleted = completedYears.slice(0, 3);
+        const totalPayouts = recentCompleted.reduce((sum, y) => sum + byYear[y], 0);
+        const avg = totalPayouts / recentCompleted.length;
+        payoutsPerYear = Math.round(avg);
+      } else if (distinctYears.length > 0) {
+        payoutsPerYear = byYear[distinctYears[0]] || 1;
+      }
+
+      if (payoutsPerYear !== null && payoutsPerYear > 0) {
+        if (payoutsPerYear === 1) {
+          payoutFrequencyText = '1x / tahun (Tahunan)';
+        } else if (payoutsPerYear === 2) {
+          payoutFrequencyText = '2x / tahun (Interim & Final)';
+        } else if (payoutsPerYear === 3) {
+          payoutFrequencyText = '3x / tahun (Rutin Berkala)';
+        } else if (payoutsPerYear >= 4) {
+          payoutFrequencyText = `${payoutsPerYear}x / tahun (Kuartalan)`;
+        } else {
+          payoutFrequencyText = `${payoutsPerYear}x / tahun`;
+        }
+      }
+    }
+
     const cleanTicker = ticker.replace('.JK', '');
     const logoUrl = `https://assets.stockbit.com/logos/companies/${cleanTicker}.png`;
 
@@ -405,30 +401,19 @@ export async function GET(
       financialCurrency,
       marketCap: quote.marketCap || null,
       marketCapFormatted: quote.marketCap ? `Rp ${(quote.marketCap / 1_000_000_000_000).toFixed(1)} T` : '-',
-      eps: eps ? Math.round(eps * 100) / 100 : null,
-      bvps: bookValue ? Math.round(bookValue * 100) / 100 : null,
+      eps,
+      bvps: bookValue,
       dividend: {
         yieldPercent: divYieldPercent ? Math.round(divYieldPercent * 100) / 100 : null,
         annualRate: dividendRate ? Math.round(dividendRate) : null,
+        payoutsPerYear,
+        payoutFrequencyText,
         history: dividendHistory,
       },
       health: financialHealth,
       technicals,
       chartHistory,
-      per: {
-        current: trailingPE ? Math.round(trailingPE * 10) / 10 : null,
-        minus1SD: Math.max(0.1, Math.round((perMean - perStd) * 10) / 10),
-        mean: Math.round(perMean * 10) / 10,
-        plus1SD: Math.round((perMean + perStd) * 10) / 10,
-        fairPrice: eps && eps > 0 ? Math.round(eps * perMean) : null,
-      },
-      pbv: {
-        current: priceToBook ? Math.round(priceToBook * 100) / 100 : null,
-        minus1SD: Math.max(0.1, Math.round((pbvMean - pbvStd) * 100) / 100),
-        mean: Math.round(pbvMean * 100) / 100,
-        plus1SD: Math.round((pbvMean + pbvStd) * 100) / 100,
-        fairPrice: bookValue && bookValue > 0 ? Math.round(bookValue * pbvMean) : null,
-      },
+      ...valuation,
     });
   } catch (error: any) {
     console.error(`Error querying ${ticker}:`, error?.message || error);

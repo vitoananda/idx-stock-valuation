@@ -1,29 +1,18 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+import "./dashboard.css";
+import "./bento.css";
 
 export const metadata: Metadata = {
-  title: "IDX Stock Val",
-  description: "IDX Stock Valuation helper",
+  title: "IDX Valuation",
+  description: "Valuasi, laporan kuartalan, dan simulasi pembelian saham Indonesia.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="id" className="antialiased">
+      <body>{children}</body>
     </html>
   );
 }
